@@ -44,10 +44,9 @@ struct Fdam : Module {
 		LENGTH_PARAM,
 		DIRECTION_PARAM,
 		ADDRESS_MODE_PARAM,
-		STEP_PITCH_PARAM,
-		STEP_VELOCITY_PARAM,
-		GATE_PARAM,
-		ENUMS(STEP_PARAM, fdam::kSteps),
+		ENUMS(STEP_PITCH_PARAM, fdam::kSteps),
+		ENUMS(STEP_VELOCITY_PARAM, fdam::kSteps),
+		ENUMS(STEP_GATE_PARAM, fdam::kSteps),
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -86,12 +85,9 @@ struct Fdam : Module {
 
 	fdam::Voice voice;
 	fdam::Sequencer seq;
-	int selected = 0;
-	float lastPitch = 0.f, lastVelocity = 0.f;
-	int playing = 0;  // for the lights and the display
+	int playing = 0;
 
-	dsp::SchmittTrigger clockTrig, resetTrig, trigInTrig, advanceTrig, triggerTrig, gateTrig;
-	dsp::SchmittTrigger stepTrig[fdam::kSteps];
+	dsp::SchmittTrigger clockTrig, resetTrig, trigInTrig, advanceTrig, triggerTrig;
 	dsp::PulseGenerator trigOut;
 	float tempoPhase = 0.f;
 	dsp::ClockDivider lightDivider;
@@ -136,13 +132,14 @@ struct Fdam : Module {
 		configSwitch(DIRECTION_PARAM, 0.f, 3.f, 0.f, "Direction", {"Forward", "Backward", "Pendulum", "Random"});
 		configSwitch(ADDRESS_MODE_PARAM, 0.f, 3.f, 0.f, "Address mode",
 		             {"Clocked", "Direct (CV picks the step)", "Offset (counter + CV)", "Interpolated (CV blends steps)"});
-		configParam(STEP_PITCH_PARAM, -5.f, 5.f, 0.f, "Selected step: pitch", " V");
-		configParam(STEP_VELOCITY_PARAM, 0.f, 5.f, 4.5f, "Selected step: velocity", " V");
-		configButton(GATE_PARAM, "Selected step: gate on / off");
-		for (int i = 0; i < fdam::kSteps; i++) configButton(STEP_PARAM + i, string::f("Step %d (select)", i + 1));
-		// The step knobs edit the selected step: they are not state of their own.
-		paramQuantities[STEP_PITCH_PARAM]->randomizeEnabled = false;
-		paramQuantities[STEP_VELOCITY_PARAM]->randomizeEnabled = false;
+		for (int i = 0; i < fdam::kSteps; i++) {
+			configParam(STEP_PITCH_PARAM + i, -5.f, 5.f, 0.f, string::f("Step %d pitch", i + 1), " V");
+			configParam(STEP_VELOCITY_PARAM + i, 0.f, 5.f, 4.5f, string::f("Step %d velocity", i + 1), " V");
+			configSwitch(STEP_GATE_PARAM + i, 0.f, 1.f, 1.f, string::f("Step %d gate", i + 1), {"Off", "On"});
+		}
+		// Transport state is not sound: keep it out of Randomize.
+		for (int id : {TEMPO_PARAM, RUN_PARAM, LENGTH_PARAM, DIRECTION_PARAM, ADDRESS_MODE_PARAM, VOLUME_PARAM})
+			paramQuantities[id]->randomizeEnabled = false;
 
 		configInput(TRIGGER_INPUT, "Trigger (replaces the sequencer's)");
 		configInput(VELOCITY_INPUT, "Velocity 0-5 V (replaces the step's)");
@@ -171,80 +168,19 @@ struct Fdam : Module {
 		configOutput(VELOCITY_OUTPUT, "Velocity");
 		configOutput(PITCH_OUTPUT, "Pitch");
 		lightDivider.setDivision(64);
-		syncStepKnobs();
-	}
-
-	void syncStepKnobs() {
-		params[STEP_PITCH_PARAM].setValue(seq.steps[selected].pitch);
-		params[STEP_VELOCITY_PARAM].setValue(seq.steps[selected].velocity);
-		lastPitch = seq.steps[selected].pitch;
-		lastVelocity = seq.steps[selected].velocity;
-	}
-
-	void onReset() override {
-		seq = fdam::Sequencer();
-		selected = 0;
-		syncStepKnobs();
-	}
-
-	void onRandomize() override {
-		for (auto& s : seq.steps) {
-			s.pitch = random::uniform() * 2.f - 1.f;
-			s.velocity = 1.f + random::uniform() * 4.f;
-			s.gate = random::uniform() < 0.8f;
-		}
-		syncStepKnobs();
 	}
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override { voice.sampleRate = e.sampleRate; }
 
-	json_t* dataToJson() override {
-		json_t* root = json_object();
-		json_t* steps = json_array();
-		for (auto& s : seq.steps) {
-			json_t* sj = json_object();
-			json_object_set_new(sj, "pitch", json_real(s.pitch));
-			json_object_set_new(sj, "velocity", json_real(s.velocity));
-			json_object_set_new(sj, "gate", json_boolean(s.gate));
-			json_array_append_new(steps, sj);
-		}
-		json_object_set_new(root, "steps", steps);
-		json_object_set_new(root, "selected", json_integer(selected));
-		return root;
-	}
-
-	void dataFromJson(json_t* root) override {
-		json_t* steps = json_object_get(root, "steps");
-		for (int i = 0; i < fdam::kSteps && steps && i < (int)json_array_size(steps); i++) {
-			json_t* sj = json_array_get(steps, i);
-			if (json_t* v = json_object_get(sj, "pitch")) seq.steps[i].pitch = clamp((float)json_number_value(v), -5.f, 5.f);
-			if (json_t* v = json_object_get(sj, "velocity")) seq.steps[i].velocity = clamp((float)json_number_value(v), 0.f, 5.f);
-			if (json_t* v = json_object_get(sj, "gate")) seq.steps[i].gate = json_is_true(v);
-		}
-		if (json_t* v = json_object_get(root, "selected")) selected = clamp((int)json_integer_value(v), 0, fdam::kSteps - 1);
-		syncStepKnobs();
-	}
-
 	void process(const ProcessArgs& args) override {
 		voice.sampleRate = args.sampleRate;
 
-		// Step editing: a step button selects, the step knobs edit the selection.
+		// The step knobs are the pattern.
 		for (int i = 0; i < fdam::kSteps; i++) {
-			if (stepTrig[i].process(params[STEP_PARAM + i].getValue())) {
-				selected = i;
-				syncStepKnobs();
-			}
+			seq.steps[i].pitch = params[STEP_PITCH_PARAM + i].getValue();
+			seq.steps[i].velocity = params[STEP_VELOCITY_PARAM + i].getValue();
+			seq.steps[i].gate = params[STEP_GATE_PARAM + i].getValue() > 0.5f;
 		}
-		const float kp = params[STEP_PITCH_PARAM].getValue(), kv = params[STEP_VELOCITY_PARAM].getValue();
-		if (kp != lastPitch) {
-			seq.steps[selected].pitch = kp;
-			lastPitch = kp;
-		}
-		if (kv != lastVelocity) {
-			seq.steps[selected].velocity = kv;
-			lastVelocity = kv;
-		}
-		if (gateTrig.process(params[GATE_PARAM].getValue())) seq.steps[selected].gate = !seq.steps[selected].gate;
 
 		// Transport.
 		bool clock;
@@ -336,44 +272,13 @@ struct Fdam : Module {
 			const float t = args.sampleTime * lightDivider.getDivision();
 			for (int i = 0; i < fdam::kSteps; i++) {
 				const bool inRange = i < seq.length;
-				// Red: playing; green: gate on; blue: selected for editing.
+				// Red: the playing step; green: gate on (dim outside the length).
 				lights[STEP_LIGHT + 3 * i + 0].setBrightnessSmooth(i == playing ? 1.f : 0.f, t);
-				lights[STEP_LIGHT + 3 * i + 1].setBrightness(inRange && seq.steps[i].gate ? 0.35f : 0.f);
-				lights[STEP_LIGHT + 3 * i + 2].setBrightness(i == selected ? 0.8f : 0.f);
+				lights[STEP_LIGHT + 3 * i + 1].setBrightness(seq.steps[i].gate ? (inRange ? 0.5f : 0.08f) : 0.f);
+				lights[STEP_LIGHT + 3 * i + 2].setBrightness(0.f);
 			}
 			lights[RUN_LIGHT].setBrightness(running ? 1.f : 0.f);
 		}
-	}
-};
-
-// Shows the selected step.
-struct StepDisplay : widget::Widget {
-	Fdam* module = nullptr;
-	void draw(const DrawArgs& args) override {
-		nvgBeginPath(args.vg);
-		nvgRoundedRect(args.vg, 0, 0, box.size.x, box.size.y, 2.f);
-		nvgFillColor(args.vg, nvgRGB(0x0a, 0x0c, 0x0f));
-		nvgFill(args.vg);
-		Widget::draw(args);
-	}
-	void drawLayer(const DrawArgs& args, int layer) override {
-		if (layer != 1) return;
-		std::shared_ptr<window::Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
-		if (!font) return;
-		std::string l1 = "STEP --", l2 = "", l3 = "";
-		if (module) {
-			const fdam::Step& s = module->seq.steps[module->selected];
-			l1 = string::f("STEP %02d %s", module->selected + 1, s.gate ? "ON" : "--");
-			l2 = string::f("P %+.2fV", s.pitch);
-			l3 = string::f("V %.2fV", s.velocity);
-		}
-		nvgFontFaceId(args.vg, font->handle);
-		nvgFontSize(args.vg, 10.f);
-		nvgFillColor(args.vg, nvgRGB(0xff, 0x9a, 0x4a));
-		nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
-		nvgText(args.vg, 4.f, 3.f, l1.c_str(), nullptr);
-		nvgText(args.vg, 4.f, 15.f, l2.c_str(), nullptr);
-		nvgText(args.vg, 4.f, 27.f, l3.c_str(), nullptr);
 	}
 };
 
@@ -388,9 +293,10 @@ struct FdamWidget : ModuleWidget {
 
 		const NVGcolor dim = nvgRGB(0x9a, 0xa0, 0xa8);
 		addLabel(this, Vec(30.f, 6.5f), "FDAM", 12.f, nvgRGB(0xff, 0xff, 0xff));
-		addLabel(this, Vec(75.f, 6.5f), "Fenomenal Drums Assortment Mother", 6.f, dim);
+		addLabel(this, Vec(85.f, 6.5f), "Fenomenal Drums Assortment Mother", 6.f, dim);
 
-		auto col = [](float i) { return 9.f + 16.9f * i; };
+		// Synth controls: 12 columns, two rows.
+		auto col = [](float i) { return 11.f + 20.2f * i; };
 		const float r1 = 26.f, r2 = 45.f;
 		auto knob = [&](int id, int c, float y, const char* name, bool big = false) {
 			if (big)
@@ -403,7 +309,6 @@ struct FdamWidget : ModuleWidget {
 			addParam(createParamCentered<CKSS>(mm2px(Vec(col(c), y)), module, id));
 			addLabel(this, Vec(col(c), y - 6.8f), name);
 		};
-		// Section titles.
 		addLabel(this, Vec(col(2.5f), 15.5f), "OSCILLATORS", 6.f, dim);
 		addLabel(this, Vec(col(7), 15.5f), "MIXER", 6.f, dim);
 		addLabel(this, Vec(col(10), 15.5f), "FILTER / AMP", 6.f, dim);
@@ -435,45 +340,45 @@ struct FdamWidget : ModuleWidget {
 		sw2(Fdam::VCA_ATTACK_PARAM, 10, r2, "ATK F/S");
 		knob(Fdam::VCA_DECAY_PARAM, 11, r2, "VCA DECAY");
 
-		// Sequencer: 16 step buttons, then transport and step editing.
-		addLabel(this, Vec(101.6f, 55.f), "SEQUENCER", 6.f, dim);
+		// Sequencer: a pitch knob, a velocity knob and a gate button per step.
+		auto sx = [](int i) { return 18.f + 11.4f * i; };
+		const float yP = 61.f, yV = 71.5f, yG = 82.f;
+		addLabel(this, Vec(7.5f, yP), "PITCH", 5.f, dim);
+		addLabel(this, Vec(7.5f, yV), "VEL", 5.f, dim);
+		addLabel(this, Vec(7.5f, yG), "GATE", 5.f, dim);
 		for (int i = 0; i < fdam::kSteps; i++) {
-			const float x = 12.f + 11.9f * i;
-			addParam(createLightParamCentered<VCVLightBezel<RedGreenBlueLight>>(mm2px(Vec(x, 63.f)), module,
-			                                                                    Fdam::STEP_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
-			addLabel(this, Vec(x, 69.f), std::to_string(i + 1), 5.5f, dim);
+			addLabel(this, Vec(sx(i), 55.f), std::to_string(i + 1), 5.5f, dim);
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PITCH_PARAM + i));
+			addParam(createParamCentered<Trimpot>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_VELOCITY_PARAM + i));
+			addParam(createLightParamCentered<VCVLightBezelLatch<RedGreenBlueLight>>(
+			    mm2px(Vec(sx(i), yG)), module, Fdam::STEP_GATE_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
 		}
-		const float r4 = 82.f;
-		auto knobAt = [&](int id, float x, const char* name) {
-			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(x, r4)), module, id));
-			addLabel(this, Vec(x, r4 - 6.8f), name);
-		};
-		knobAt(Fdam::STEP_PITCH_PARAM, 12.f, "PITCH");
-		knobAt(Fdam::STEP_VELOCITY_PARAM, 28.f, "VELOCITY");
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(42.f, r4)), module, Fdam::GATE_PARAM));
-		addLabel(this, Vec(42.f, r4 - 6.8f), "GATE");
-		knobAt(Fdam::TEMPO_PARAM, 60.f, "TEMPO");
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(mm2px(Vec(74.f, r4)), module,
-		                                                                                Fdam::RUN_PARAM, Fdam::RUN_LIGHT));
-		addLabel(this, Vec(74.f, r4 - 6.8f), "RUN");
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(87.f, r4)), module, Fdam::ADVANCE_PARAM));
-		addLabel(this, Vec(87.f, r4 - 6.8f), "ADV");
-		addParam(createParamCentered<VCVButton>(mm2px(Vec(100.f, r4)), module, Fdam::TRIGGER_PARAM));
-		addLabel(this, Vec(100.f, r4 - 6.8f), "TRIG");
-		knobAt(Fdam::LENGTH_PARAM, 117.f, "LENGTH");
-		knobAt(Fdam::DIRECTION_PARAM, 133.f, "DIRECTION");
-		knobAt(Fdam::ADDRESS_MODE_PARAM, 149.f, "ADDRESS");
 
-		StepDisplay* d = new StepDisplay;
-		d->module = module;
-		d->box.pos = mm2px(Vec(160.f, 74.5f));
-		d->box.size = mm2px(Vec(36.f, 14.f));
-		addChild(d);
+		// Transport column, right of the steps.
+		const float tx1 = 205.f, tx2 = 220.f, tx3 = 235.f;
+		auto tknob = [&](int id, float x, float y, const char* name) {
+			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(x, y)), module, id));
+			addLabel(this, Vec(x, y - 6.5f), name, 5.5f);
+		};
+		auto tbtn = [&](int id, float x, float y, const char* name) {
+			addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, id));
+			addLabel(this, Vec(x, y - 5.5f), name, 5.5f);
+		};
+		tknob(Fdam::TEMPO_PARAM, tx1, 64.f, "TEMPO");
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(mm2px(Vec(tx2, 64.f)), module,
+		                                                                                Fdam::RUN_PARAM, Fdam::RUN_LIGHT));
+		addLabel(this, Vec(tx2, 58.5f), "RUN", 5.5f);
+		tknob(Fdam::LENGTH_PARAM, tx3, 64.f, "LENGTH");
+		tbtn(Fdam::ADVANCE_PARAM, tx1, 81.f, "ADV");
+		tknob(Fdam::DIRECTION_PARAM, tx2, 81.f, "DIR");
+		tknob(Fdam::ADDRESS_MODE_PARAM, tx3, 81.f, "ADDRESS");
+		// TRIG sits between the two rows, left of the column.
+		tbtn(Fdam::TRIGGER_PARAM, 197.5f, 72.5f, "TRIG");
 
 		// Jacks: two rows of 13, inputs then (on the dark plate) outputs.
-		auto jx = [](int i) { return 9.f + 15.4f * i; };
-		const char* inNames[] = {"TRIG",     "VEL",  "VCA CV", "VCA DEC", "EXT IN", "VCF DEC", "NOISE",  "VCO DEC",  "VCF MOD",
-		                         "VCO1 CV",  "FM",   "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS"};
+		auto jx = [](int i) { return 11.f + 18.5f * i; };
+		const char* inNames[] = {"TRIG",    "VEL", "VCA CV",  "VCA DEC", "EXT IN", "VCF DEC", "NOISE",   "VCO DEC", "VCF MOD",
+		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",   "CLOCK",  "RESET",   "RUN",     "ADDRESS"};
 		for (int i = 0; i < Fdam::INPUTS_LEN; i++) {
 			const int row = i < 13 ? 0 : 1, c = i < 13 ? i : i - 13;
 			const float y = row == 0 ? 102.f : 118.f;
