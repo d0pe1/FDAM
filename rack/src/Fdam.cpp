@@ -137,7 +137,7 @@ struct Fdam : Module {
 		configSwitch(ADDRESS_MODE_PARAM, 0.f, 3.f, 0.f, "Address mode",
 		             {"Clocked", "Direct (CV picks the step)", "Offset (counter + CV)", "Interpolated (CV blends steps)"});
 		configParam(STEP_PITCH_PARAM, -5.f, 5.f, 0.f, "Selected step: pitch", " V");
-		configParam(STEP_VELOCITY_PARAM, 0.f, 5.f, 3.5f, "Selected step: velocity", " V");
+		configParam(STEP_VELOCITY_PARAM, 0.f, 5.f, 4.5f, "Selected step: velocity", " V");
 		configButton(GATE_PARAM, "Selected step: gate on / off");
 		for (int i = 0; i < fdam::kSteps; i++) configButton(STEP_PARAM + i, string::f("Step %d (select)", i + 1));
 		// The step knobs edit the selected step: they are not state of their own.

@@ -90,8 +90,8 @@ struct Ladder {
 		const float G = g / (1.f + g), beta = 1.f / (1.f + g);
 		const float G2 = G * G, G3 = G2 * G, G4 = G3 * G;
 		const float S = G3 * beta * s[0] + G2 * beta * s[1] + G * beta * s[2] + beta * s[3];
-		// Resonance makeup keeps the passband from collapsing as k rises.
-		float u = (x * (1.f + 0.5f * k) - k * S) / (1.f + k * G4);
+		// Full resonance makeup: the DC gain stays 1 as k rises.
+		float u = (x * (1.f + k) - k * S) / (1.f + k * G4);
 		u = std::tanh(u);
 		float y[4];
 		float in = u;

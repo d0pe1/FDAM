@@ -23,7 +23,7 @@ constexpr int kSteps = 16;
 
 struct Step {
 	float pitch = 0.f;    // -5..5 V
-	float velocity = 3.5f;  // 0..5 V
+	float velocity = 4.5f;  // 0..5 V
 	bool gate = true;
 };
 

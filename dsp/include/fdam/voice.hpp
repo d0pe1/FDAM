@@ -110,7 +110,7 @@ struct Voice {
 		nl = nl < 0.f ? 0.f : (nl > 1.f ? 1.f : nl);
 		const float third = in.extAudioPatched ? in.extAudio / 5.f : white;
 		const float sum = sq(P.vco1Level) * s1 + sq(nl) * third + sq(P.vco2Level) * s2;
-		const float mix = std::tanh(1.2f * sum);
+		const float mix = std::tanh(2.f * sum);
 
 		// Filter: knob + signed VCF EG (up to 8 octaves) + noise/VCF mod (up to 4) [M/I].
 		const float modSrc = in.vcfModPatched ? in.vcfMod / 5.f : white;
@@ -125,7 +125,7 @@ struct Voice {
 		// VCA: EG + CV, then volume [M].
 		float gain = eVca + in.vcaCv / 8.f;
 		gain = gain < 0.f ? 0.f : (gain > 1.5f ? 1.5f : gain);
-		o.vca = 5.f * P.volume * gain * filtered;
+		o.vca = 5.5f * std::tanh(6.f * P.volume * gain * filtered / 5.5f);  // about +-5 V, soft-limited [I]
 		o.vcaEg = 8.f * eVca;
 		o.vcfEg = 8.f * eVcf;
 		o.vcoEg = 8.f * eVco;
