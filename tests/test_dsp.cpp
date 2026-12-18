@@ -1,0 +1,349 @@
+// FDAM DSP tests. Most cases are the "implementation verification checklist"
+// of docs/DFAM-REFERENCE.md; the rest cover the oscillator's band-limiting,
+// the FDAM sequencer, and a CPU benchmark.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Build: g++ -std=c++17 -O2 -Idsp/include tests/test_dsp.cpp -o build/test_dsp.exe -static
+#include <fdam/sequencer.hpp>
+#include <fdam/voice.hpp>
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <vector>
+
+using namespace fdam;
+
+static int failures = 0, checks = 0;
+static void check(bool ok, const char* what, double a = NAN, double b = NAN) {
+	checks++;
+	if (!ok) failures++;
+	if (std::isnan(a))
+		std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
+	else
+		std::printf("%s  %s  (%.6g, %.6g)\n", ok ? "ok  " : "FAIL", what, a, b);
+}
+
+constexpr float SR = 48000.f;
+
+// Renders `n` samples; `trigAt` lists the samples that carry a trigger.
+static std::vector<VoiceOut> render(const VoiceParams& P, VoiceIn base, int n, std::vector<int> trigAt = {0},
+                                    std::function<void(int, VoiceIn&)> per = nullptr) {
+	Voice v;
+	v.sampleRate = SR;
+	std::vector<VoiceOut> out;
+	out.reserve(n);
+	size_t t = 0;
+	for (int i = 0; i < n; i++) {
+		VoiceIn in = base;
+		in.trigger = t < trigAt.size() && trigAt[t] == i;
+		if (in.trigger) t++;
+		if (per) per(i, in);
+		out.push_back(v.process(P, in));
+	}
+	return out;
+}
+
+static double maxDiff(const std::vector<VoiceOut>& a, const std::vector<VoiceOut>& b, float VoiceOut::*f) {
+	double m = 0;
+	for (size_t i = 0; i < a.size(); i++) m = std::fmax(m, std::fabs(a[i].*f - b[i].*f));
+	return m;
+}
+static double rms(const std::vector<VoiceOut>& a, float VoiceOut::*f, size_t from = 0) {
+	double s = 0;
+	for (size_t i = from; i < a.size(); i++) s += double(a[i].*f) * (a[i].*f);
+	return std::sqrt(s / double(a.size() - from));
+}
+// Frequency from upward zero crossings, interpolated.
+static double freqOf(const std::vector<VoiceOut>& a, float VoiceOut::*f, size_t from) {
+	double first = -1, last = -1;
+	int n = 0;
+	for (size_t i = from + 1; i < a.size(); i++) {
+		float x0 = a[i - 1].*f, x1 = a[i].*f;
+		if (x0 < 0 && x1 >= 0) {
+			double t = double(i - 1) + x0 / (x0 - x1);
+			if (first < 0) first = t;
+			last = t;
+			n++;
+		}
+	}
+	return n > 1 ? (n - 1) * SR / (last - first) : 0;
+}
+
+static VoiceParams quiet() {
+	VoiceParams P;
+	P.vco1Level = 0.f;
+	P.vco2Level = 0.f;
+	P.noiseLevel = 0.f;
+	return P;
+}
+
+static void checklist() {
+	std::printf("-- DFAM reference checklist\n");
+	const int N = 9600;
+
+	{  // VCO1 inaudible, FM up: VCO2 must still change.
+		VoiceParams P = quiet();
+		auto a = render(P, {}, N);
+		P.fmAmt = 0.5f;
+		auto b = render(P, {}, N);
+		check(maxDiff(a, b, &VoiceOut::vco2) > 0.5, "VCO1 level 0 + FM: VCO2 still modulated", maxDiff(a, b, &VoiceOut::vco2), 0.5);
+	}
+	{  // VCO1 silent, sync on: VCO2 locks to VCO1's period.
+		VoiceParams P = quiet();
+		P.vco1Freq = std::log2(480.f / kC4);  // 100-sample period
+		P.vco2Freq = std::log2(1130.f / kC4);
+		P.sync = true;
+		auto a = render(P, {}, N);
+		double err = 0;
+		for (int i = 4800; i < 4800 + 2000; i++) err = std::fmax(err, std::fabs(a[i].vco2 - a[i + 100].vco2));
+		check(err < 0.05, "hard sync: VCO2 repeats with VCO1's period", err, 0.05);
+		P.sync = false;
+		auto b = render(P, {}, N);
+		double err2 = 0;
+		for (int i = 4800; i < 4800 + 2000; i++) err2 = std::fmax(err2, std::fabs(b[i].vco2 - b[i + 100].vco2));
+		check(err2 > 1.0, "without sync it does not", err2, 1.0);
+	}
+	{  // EG amounts centred: VCO decay changes nothing in the pitch path.
+		VoiceParams P;
+		P.vcoDecay = 0.1f;
+		auto a = render(P, {}, N);
+		P.vcoDecay = 0.9f;
+		auto b = render(P, {}, N);
+		check(maxDiff(a, b, &VoiceOut::vco1) < 1e-6 && maxDiff(a, b, &VoiceOut::vco2) < 1e-6,
+		      "VCO EG amounts centred: VCO DECAY inaudible on the VCOs");
+	}
+	{  // VCF EG amount centred: VCF decay does not move the cutoff.
+		VoiceParams P;
+		P.vcfDecay = 0.1f;
+		auto a = render(P, {}, N);
+		P.vcfDecay = 0.9f;
+		auto b = render(P, {}, N);
+		check(maxDiff(a, b, &VoiceOut::vca) < 1e-6, "VCF EG amount centred: VCF DECAY inaudible");
+	}
+	{  // Seq pitch OFF: the VCOs ignore the step pitch.
+		VoiceParams P;
+		P.seqPitchMod = 1;
+		VoiceIn in;
+		in.stepPitch = 0.f;
+		auto a = render(P, in, N);
+		in.stepPitch = 2.f;
+		auto b = render(P, in, N);
+		check(maxDiff(a, b, &VoiceOut::vco1) < 1e-6 && maxDiff(a, b, &VoiceOut::vco2) < 1e-6, "SEQ PITCH MOD off: VCOs ignore step pitch");
+		P.seqPitchMod = 2;
+		auto c = render(P, in, N);
+		in.stepPitch = 0.f;
+		auto d = render(P, in, N);
+		check(maxDiff(c, d, &VoiceOut::vco1) < 1e-6 && maxDiff(c, d, &VoiceOut::vco2) > 0.5, "SEQ PITCH MOD VCO 2: only VCO2 follows");
+	}
+	{  // Velocity 0: all three EGs stay at zero.
+		VoiceParams P;
+		VoiceIn in;
+		in.velocity = 0.f;
+		auto a = render(P, in, N);
+		double m = 0;
+		for (auto& o : a) m = std::fmax(m, std::fmax(o.vcaEg, std::fmax(o.vcfEg, o.vcoEg)));
+		check(m == 0.0, "velocity 0 V: all EGs suppressed", m, 0);
+		in.velocity = 5.f;
+		auto b = render(P, in, N);
+		double pk = 0;
+		for (auto& o : b) pk = std::fmax(pk, o.vcaEg);
+		check(std::fabs(pk - 8.0) < 0.01, "velocity 5 V: EG peak 8 V", pk, 8);
+	}
+	{  // EXT AUDIO replaces noise in the mixer (silent ext -> silent noise path).
+		VoiceParams P = quiet();
+		P.noiseLevel = 1.f;
+		P.cutoff = 1.f;
+		VoiceIn in;
+		in.vcaCv = 8.f;
+		auto a = render(P, in, N);
+		in.extAudioPatched = true;
+		in.extAudio = 0.f;
+		auto b = render(P, in, N);
+		check(rms(a, &VoiceOut::vca, 100) > 0.1 && rms(b, &VoiceOut::vca, 100) < 0.01, "EXT AUDIO patched (0 V): noise leaves the mix",
+		      rms(a, &VoiceOut::vca, 100), rms(b, &VoiceOut::vca, 100));
+	}
+	{  // VCA CV adds to the EG, it does not replace it.
+		VoiceParams P;
+		VoiceIn in;
+		in.vcaCv = 4.f;
+		auto a = render(P, in, N, {});
+		check(rms(a, &VoiceOut::vca, 100) > 0.1, "VCA CV opens the VCA without a trigger", rms(a, &VoiceOut::vca, 100), 0.1);
+		auto b = render(P, in, N, {0});
+		check(rms(b, &VoiceOut::vca, 100) > rms(a, &VoiceOut::vca, 100), "VCA CV + EG sum");
+	}
+	{  // 1 V/oct.
+		VoiceParams P;
+		P.vco1Freq = 0.f;
+		auto a = render(P, {}, N, {});
+		VoiceIn in;
+		in.vco1Cv = 1.f;
+		auto b = render(P, in, N, {});
+		double fa = freqOf(a, &VoiceOut::vco1, 480), fb = freqOf(b, &VoiceOut::vco1, 480);
+		check(std::fabs(fb / fa - 2.0) < 0.002, "VCO 1 CV +1 V doubles the frequency", fb / fa, 2.0);
+		check(std::fabs(fa - kC4) < 0.5, "0 V = C4", fa, kC4);
+	}
+	{  // VCA attack fast vs slow.
+		VoiceParams P;
+		P.vcaDecay = 1.f;
+		auto t90 = [&](bool slow) {
+			P.vcaSlowAttack = slow;
+			auto a = render(P, {}, N);
+			for (int i = 0; i < N; i++)
+				if (a[i].vcaEg >= 0.9f * 8.f) return i / SR;
+			return 1.f;
+		};
+		float fast = t90(false), slow = t90(true);
+		check(fast < 0.0015f && slow > 0.08f && slow < 0.11f, "VCA EG FAST ~1 ms, SLOW ~100 ms", fast, slow);
+	}
+	{  // Self-oscillation: LP, resonance max, mixer silent, VCA open.
+		VoiceParams P = quiet();
+		P.resonance = 1.f;
+		P.cutoff = 0.5f;
+		VoiceIn in;
+		in.vcaCv = 8.f;
+		auto a = render(P, in, 48000, {});
+		check(rms(a, &VoiceOut::vca, 24000) > 0.3, "resonance max: the ladder self-oscillates", rms(a, &VoiceOut::vca, 24000), 0.3);
+	}
+}
+
+static void oscillator() {
+	std::printf("-- oscillator\n");
+	// Band-limiting: a 4.7 kHz square at 48 kHz. Compare the energy that folds
+	// back between harmonics (aliases) with a naive square.
+	auto aliasRatio = [](bool blep) {
+		const int n = 48000;
+		const float f = 4700.f;
+		std::vector<float> x(n);
+		Osc o;
+		o.square = true;
+		float ph = 0;
+		for (int i = 0; i < n; i++) {
+			if (blep)
+				x[i] = o.process(f / SR);
+			else {
+				x[i] = ph < 0.5f ? 1.f : -1.f;
+				ph += f / SR;
+				if (ph >= 1) ph -= 1;
+			}
+		}
+		auto mag = [&](double fr) {
+			double re = 0, im = 0;
+			for (int i = 0; i < n; i++) {
+				double w = 0.5 - 0.5 * std::cos(2 * 3.141592653589793 * i / n);
+				re += w * x[i] * std::cos(2 * 3.141592653589793 * fr * i / SR);
+				im += w * x[i] * std::sin(2 * 3.141592653589793 * fr * i / SR);
+			}
+			return std::sqrt(re * re + im * im);
+		};
+		double fund = mag(f);
+		double worst = 0;
+		// Images of odd harmonics fold to |k f mod SR|; probe those that are not harmonics.
+		for (int k = 3; k <= 21; k += 2) {
+			double a = std::fmod(k * f, SR);
+			if (a > SR / 2) a = SR - a;
+			bool harmonic = std::fabs(std::remainder(a, f)) < 1;
+			if (!harmonic) worst = std::fmax(worst, mag(a));
+		}
+		return 20 * std::log10(worst / fund);
+	};
+	double naive = aliasRatio(false), blep = aliasRatio(true);
+	check(blep < naive - 15, "polyBLEP square: aliases >15 dB below a naive square (dB rel. fundamental)", blep, naive);
+
+	// Through-zero: negative increments run the phase backwards and stay finite.
+	Osc o;
+	bool finite = true;
+	float lo = 0, hi = 0;
+	for (int i = 0; i < 48000; i++) {
+		float inc = 0.02f * std::sin(i * 0.001f);
+		float y = o.process(inc);
+		finite = finite && std::isfinite(y);
+		lo = std::fmin(lo, y);
+		hi = std::fmax(hi, y);
+	}
+	check(finite && lo > -1.3f && hi < 1.3f, "through-zero triangle: finite and bounded", lo, hi);
+}
+
+static void sequencer() {
+	std::printf("-- sequencer\n");
+	Sequencer s;
+	for (int i = 0; i < kSteps; i++) s.steps[i].pitch = float(i);
+	s.reset();
+	auto o = s.process(true, false, true, 0);
+	check(o.step == 0 && o.trigger, "reset + clock together: step 1 fires");
+	o = s.process(true, false, true, 0);
+	check(o.step == 1, "next clock: step 2");
+	s.length = 4;
+	s.reset();
+	int seen[8];
+	for (int i = 0; i < 8; i++) seen[i] = s.process(true, false, true, 0).step;
+	check(seen[0] == 0 && seen[3] == 3 && seen[4] == 0 && seen[7] == 3, "length 4 wraps");
+	s.direction = Direction::Pendulum;
+	s.reset();
+	int pend[8];
+	for (int i = 0; i < 8; i++) pend[i] = s.process(true, false, true, 0).step;
+	check(pend[3] == 3 && pend[4] == 2 && pend[6] == 0 && pend[7] == 1, "pendulum turns at both ends");
+	s.direction = Direction::Forward;
+	s.length = 16;
+	s.steps[0].gate = false;
+	s.reset();
+	o = s.process(true, false, true, 0);
+	check(!o.trigger && o.step == 0, "gate off: no trigger");
+	s.steps[0].gate = true;
+	int before = s.counter;
+	o = s.process(true, false, false, 0);
+	check(s.counter == before && !o.trigger, "stopped: clock ignored");
+	o = s.process(false, true, false, 0);
+	check(o.trigger && o.step == before, "TRIGGER fires without advancing");
+	s.mode = AddressMode::Direct;
+	o = s.process(false, false, true, 5.f);
+	check(o.step == 8 && o.pitch == 8.f, "direct: 5 V selects step 9 of 16");
+	s.mode = AddressMode::Interpolated;
+	o = s.process(false, false, true, 10.f * 2.5f / 15.f);
+	check(std::fabs(o.pitch - 2.5f) < 1e-4, "interpolated: pitch blends between neighbours", o.pitch, 2.5);
+	s.mode = AddressMode::Offset;
+	s.reset();
+	s.process(true, false, true, 0);  // counter 0
+	o = s.process(false, false, true, 10.f * 3.f / 16.f + 0.01f);
+	check(o.step == 3, "offset: counter 0 + 3 steps of CV = step 4", o.step, 3);
+}
+
+static void benchmark() {
+	std::printf("-- benchmark\n");
+	VoiceParams P;
+	P.fmAmt = 0.4f;
+	P.sync = true;
+	P.noiseLevel = 0.3f;
+	P.resonance = 0.6f;
+	P.vcfEgAmt = 0.5f;
+	P.vco1EgAmt = 0.6f;
+	Voice v;
+	v.sampleRate = SR;
+	Sequencer s;
+	const int n = 48000 * 20;
+	volatile float sink = 0;
+	auto t0 = std::chrono::steady_clock::now();
+	for (int i = 0; i < n; i++) {
+		VoiceIn in;
+		auto so = s.process(i % 6000 == 0, false, true, 0);
+		in.trigger = so.trigger;
+		in.stepPitch = so.pitch;
+		in.velocity = so.velocity;
+		sink = sink + v.process(P, in).vca;
+	}
+	double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+	double nsPerSample = secs / n * 1e9;
+	std::printf("     one voice + sequencer: %.1f ns/sample = %.2f %% of one core at 48 kHz\n", nsPerSample,
+	            nsPerSample * 48000 / 1e9 * 100);
+	check(nsPerSample < 400, "one voice under 2 % of a core at 48 kHz", nsPerSample, 400);
+}
+
+int main() {
+	checklist();
+	oscillator();
+	sequencer();
+	benchmark();
+	std::printf("\n%d/%d checks passed\n", checks - failures, checks);
+	return failures ? 1 : 0;
+}

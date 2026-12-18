@@ -1,0 +1,140 @@
+// FDAM voice: the DFAM functional topology (Moog DFAM manual + block diagram,
+// see docs/DFAM-REFERENCE.md) as DSP. Grades in comments: [M]/[B] follow the
+// published architecture, [I] is our interpretation where Moog publishes no
+// transfer curve.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <cmath>
+
+#include "osc.hpp"
+#include "parts.hpp"
+
+namespace fdam {
+
+constexpr float kC4 = 261.6256f;
+
+// Front-panel state. Knobs 0..1 unless noted.
+struct VoiceParams {
+	float vcoDecay = 0.25f;
+	int seqPitchMod = 0;  // 0 = VCO 1&2, 1 = off, 2 = VCO 2 [M]
+	float vco1EgAmt = 0.f, vco2EgAmt = 0.f;  // -1..1, centre = none [M]
+	float vco1Freq = -1.f, vco2Freq = 0.f;   // volts, -5..5 (ten octaves around C4) [M range]
+	bool vco1Square = false, vco2Square = false;
+	float fmAmt = 0.f;  // VCO1 -> VCO2 linear FM depth [M]
+	bool sync = false;  // VCO2 reset by VCO1 [M]
+	float vco1Level = 0.7f, noiseLevel = 0.f, vco2Level = 0.7f;
+	bool vcfHighpass = false;
+	float cutoff = 0.6f;     // 20 Hz .. 20 kHz [M range]
+	float resonance = 0.f;
+	float vcfDecay = 0.3f;
+	float vcfEgAmt = 0.f;    // -1..1 [M]
+	float noiseVcfMod = 0.f;
+	bool vcaSlowAttack = false;  // 1 ms / 100 ms [M]
+	float vcaDecay = 0.3f;
+	float volume = 0.8f;
+	// FDAM additions (not on the DFAM):
+	float pitchCurve = -0.6f;  // VCO EG curve, -1 sharp .. 0 linear .. +1 late drop
+	float parallel = 0.f;      // unfiltered mixer signal added after the filter
+};
+
+// Per-sample inputs, already resolved by the caller: a normalled jack that is
+// unpatched carries its default here (velocity = the step's, etc.).
+struct VoiceIn {
+	bool trigger = false;     // rising edge this sample: fire all three EGs [M]
+	float velocity = 5.f;     // 0..5 V, latched at the trigger, peak of all three EGs [M]
+	float stepPitch = 0.f;    // -5..5 V, routed by seqPitchMod [M]
+	float vco1Cv = 0.f, vco2Cv = 0.f;  // 1 V/oct, added [M]
+	float fmAmtCv = 0.f;      // 0..8 V, added to the FM depth [M]
+	float vcoDecayCv = 0.f, vcfDecayCv = 0.f, vcaDecayCv = 0.f;  // -5..5 V, added [M]
+	float noiseLevelCv = 0.f;  // 0..8 V, added [M]
+	float vcaCv = 0.f;         // 0..8 V, added to the VCA EG [M]
+	bool extAudioPatched = false;  // replaces noise in the mixer only [M]
+	float extAudio = 0.f;          // 10 Vpp nominal
+	bool vcfModPatched = false;    // replaces noise as the filter-mod source [M]
+	float vcfMod = 0.f;            // -5..5 V
+};
+
+struct VoiceOut {
+	float vca = 0.f;                           // -5..5 V
+	float vcaEg = 0.f, vcfEg = 0.f, vcoEg = 0.f;  // 0..8 V
+	float vco1 = 0.f, vco2 = 0.f;              // -5..5 V, ahead of the mixer [M]
+};
+
+struct Voice {
+	Osc osc1, osc2;
+	DecayEnv vcoEg, vcfEg, vcaEg;
+	Ladder vcf;
+	Noise noise;
+	float sampleRate = 48000.f;
+
+	VoiceOut process(const VoiceParams& P, const VoiceIn& in) {
+		const float dt = 1.f / sampleRate;
+		VoiceOut o;
+
+		// Envelopes: one trigger, one latched velocity, three EGs [M].
+		if (in.trigger) {
+			float v = in.velocity / 5.f;
+			v = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+			vcoEg.trigger(v);
+			vcfEg.trigger(v);
+			vcaEg.trigger(v);
+		}
+		const float eVco = vcoEg.process(dt, 0.001f, decaySeconds(P.vcoDecay + in.vcoDecayCv / 10.f), P.pitchCurve);
+		const float eVcf = vcfEg.process(dt, 0.001f, decaySeconds(P.vcfDecay + in.vcfDecayCv / 10.f), -0.5f);
+		const float eVca = vcaEg.process(dt, P.vcaSlowAttack ? 0.1f : 0.001f,
+		                                 decaySeconds(P.vcaDecay + in.vcaDecayCv / 10.f), -0.5f);
+
+		// Pitch: knob + CV + routed step pitch + signed VCO EG (up to 5 octaves) [M/I].
+		const float route1 = P.seqPitchMod == 0 ? 1.f : 0.f;
+		const float route2 = P.seqPitchMod != 1 ? 1.f : 0.f;
+		const float v1 = P.vco1Freq + in.vco1Cv + route1 * in.stepPitch + P.vco1EgAmt * 5.f * eVco;
+		const float v2 = P.vco2Freq + in.vco2Cv + route2 * in.stepPitch + P.vco2EgAmt * 5.f * eVco;
+		const float f1 = kC4 * std::exp2(clampV(v1));
+		const float f2exp = kC4 * std::exp2(clampV(v2));
+
+		osc1.square = P.vco1Square;
+		osc2.square = P.vco2Square;
+		const float s1 = osc1.process(f1 * dt);
+		// Linear FM: Hz deviation proportional to VCO1's signal, depth squared
+		// for a usable knob; may push VCO2 through zero [M linear; I depth].
+		float fm = P.fmAmt + in.fmAmtCv / 8.f;
+		fm = fm < 0.f ? 0.f : (fm > 1.f ? 1.f : fm);
+		const float f2 = f2exp + fm * fm * 8000.f * s1;
+		const float s2 = osc2.process(f2 * dt, (P.sync && osc1.wrapped) ? osc1.wrapAt : -1.f);
+		o.vco1 = 5.f * s1;
+		o.vco2 = 5.f * s2;
+
+		// Mixer: VCO1 + noise/ext + VCO2, saturating when driven [M topology, I curve].
+		const float white = noise.next();
+		float nl = P.noiseLevel + in.noiseLevelCv / 8.f;
+		nl = nl < 0.f ? 0.f : (nl > 1.f ? 1.f : nl);
+		const float third = in.extAudioPatched ? in.extAudio / 5.f : white;
+		const float sum = sq(P.vco1Level) * s1 + sq(nl) * third + sq(P.vco2Level) * s2;
+		const float mix = std::tanh(1.2f * sum);
+
+		// Filter: knob + signed VCF EG (up to 8 octaves) + noise/VCF mod (up to 4) [M/I].
+		const float modSrc = in.vcfModPatched ? in.vcfMod / 5.f : white;
+		const float oct = 4.3219f + P.cutoff * 9.9658f        // log2(20) .. log2(20000)
+		                  + P.vcfEgAmt * 8.f * eVcf + P.noiseVcfMod * 4.f * modSrc;
+		// A whisper of noise lets the ladder self-oscillate from silence, as
+		// the analog one does.
+		vcf.process(mix + 1e-5f * white, std::exp2(oct), P.resonance * 4.2f, sampleRate);
+		float filtered = P.vcfHighpass ? vcf.hp : vcf.lp;
+		filtered += P.parallel * mix;
+
+		// VCA: EG + CV, then volume [M].
+		float gain = eVca + in.vcaCv / 8.f;
+		gain = gain < 0.f ? 0.f : (gain > 1.5f ? 1.5f : gain);
+		o.vca = 5.f * P.volume * gain * filtered;
+		o.vcaEg = 8.f * eVca;
+		o.vcfEg = 8.f * eVcf;
+		o.vcoEg = 8.f * eVco;
+		return o;
+	}
+
+  private:
+	static float sq(float x) { return x * x; }
+	static float clampV(float v) { return v < -8.f ? -8.f : (v > 7.f ? 7.f : v); }
+};
+
+}  // namespace fdam
