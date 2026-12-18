@@ -282,6 +282,10 @@ struct Fdam : Module {
 	}
 };
 
+// Layout follows the DFAM's functional arrangement (signal flow left to
+// right, decays under their sections, mixer as a narrow strip, sequencer in
+// the lower half, patchbay as IN | IN | OUT columns on the right), in FDAM's
+// own colours and labels. All positions in mm.
 struct FdamWidget : ModuleWidget {
 	FdamWidget(Fdam* module) {
 		setModule(module);
@@ -291,106 +295,105 @@ struct FdamWidget : ModuleWidget {
 		addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 		addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 
-		const NVGcolor dim = nvgRGB(0x9a, 0xa0, 0xa8);
-		addLabel(this, Vec(30.f, 6.5f), "FDAM", 12.f, nvgRGB(0xff, 0xff, 0xff));
-		addLabel(this, Vec(85.f, 6.5f), "Fenomenal Drums Assortment Mother", 6.f, dim);
+		const NVGcolor dim = nvgRGB(0x9a, 0xa0, 0xa8), white = nvgRGB(0xff, 0xff, 0xff);
+		addLabel(this, Vec(22.f, 120.5f), "FDAM", 13.f, white);
+		addLabel(this, Vec(22.f, 124.5f), "Fenomenal Drums Assortment Mother", 4.2f, dim);
 
-		// Synth controls: 12 columns, two rows.
-		auto col = [](float i) { return 11.f + 20.2f * i; };
-		const float r1 = 26.f, r2 = 45.f;
-		auto knob = [&](int id, int c, float y, const char* name, bool big = false) {
-			if (big)
-				addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(col(c), y)), module, id));
-			else
-				addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(col(c), y)), module, id));
-			addLabel(this, Vec(col(c), y - (big ? 8.f : 6.8f)), name);
+		auto big = [&](int id, float x, float y, const char* name) {
+			addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(x, y)), module, id));
+			addLabel(this, Vec(x, y - 7.8f), name);
 		};
-		auto sw2 = [&](int id, int c, float y, const char* name) {
-			addParam(createParamCentered<CKSS>(mm2px(Vec(col(c), y)), module, id));
-			addLabel(this, Vec(col(c), y - 6.8f), name);
+		auto small = [&](int id, float x, float y, const char* name) {
+			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(x, y)), module, id));
+			addLabel(this, Vec(x, y - 6.6f), name);
 		};
-		addLabel(this, Vec(col(2.5f), 15.5f), "OSCILLATORS", 6.f, dim);
-		addLabel(this, Vec(col(7), 15.5f), "MIXER", 6.f, dim);
-		addLabel(this, Vec(col(10), 15.5f), "FILTER / AMP", 6.f, dim);
+		auto sw2 = [&](int id, float x, float y, const char* name) {
+			addParam(createParamCentered<CKSS>(mm2px(Vec(x, y)), module, id));
+			addLabel(this, Vec(x, y - 6.8f), name);
+		};
 
-		knob(Fdam::VCO_DECAY_PARAM, 0, r1, "VCO DECAY");
-		knob(Fdam::VCO1_EG_PARAM, 1, r1, "VCO1 EG");
-		knob(Fdam::VCO1_FREQ_PARAM, 2, r1, "VCO1 FREQ", true);
-		knob(Fdam::FM_PARAM, 3, r1, "1>2 FM");
-		knob(Fdam::VCO2_FREQ_PARAM, 4, r1, "VCO2 FREQ", true);
-		knob(Fdam::VCO2_EG_PARAM, 5, r1, "VCO2 EG");
-		knob(Fdam::VCO1_LEVEL_PARAM, 6, r1, "VCO1");
-		knob(Fdam::NOISE_LEVEL_PARAM, 7, r1, "NOISE/EXT");
-		knob(Fdam::VCO2_LEVEL_PARAM, 8, r1, "VCO2");
-		knob(Fdam::CUTOFF_PARAM, 9, r1, "CUTOFF", true);
-		knob(Fdam::RESONANCE_PARAM, 10, r1, "RESO");
-		knob(Fdam::VOLUME_PARAM, 11, r1, "VOLUME");
+		// Synth: two rows in signal-flow order.
+		const float r1 = 22.f, r2 = 44.f;
+		big(Fdam::VCO_DECAY_PARAM, 12.f, r1, "VCO DECAY");
+		big(Fdam::FM_PARAM, 12.f, r2, "1>2 FM");
+		addParam(createParamCentered<CKSSThree>(mm2px(Vec(27.f, r1)), module, Fdam::SEQ_PITCH_PARAM));
+		addLabel(this, Vec(27.f, r1 - 7.8f), "SEQ PITCH");
+		addLabel(this, Vec(27.f, r1 + 6.6f), "1&2/OFF/2", 4.2f, dim);
+		sw2(Fdam::SYNC_PARAM, 27.f, r2, "SYNC");
+		big(Fdam::VCO1_EG_PARAM, 42.f, r1, "VCO1 EG");
+		big(Fdam::VCO2_EG_PARAM, 42.f, r2, "VCO2 EG");
+		addParam(createParamCentered<RoundLargeBlackKnob>(mm2px(Vec(59.f, r1)), module, Fdam::VCO1_FREQ_PARAM));
+		addLabel(this, Vec(59.f, r1 - 9.f), "VCO1 FREQ");
+		addParam(createParamCentered<RoundLargeBlackKnob>(mm2px(Vec(59.f, r2)), module, Fdam::VCO2_FREQ_PARAM));
+		addLabel(this, Vec(59.f, r2 - 9.f), "VCO2 FREQ");
+		sw2(Fdam::VCO1_WAVE_PARAM, 75.f, r1, "TRI/SQR");
+		sw2(Fdam::VCO2_WAVE_PARAM, 75.f, r2, "TRI/SQR");
+		// FDAM extras next to the oscillators.
+		small(Fdam::PITCH_CURVE_PARAM, 89.f, r1, "CURVE");
+		small(Fdam::PARALLEL_PARAM, 89.f, r2, "PARALLEL");
+		// Mixer strip.
+		small(Fdam::VCO1_LEVEL_PARAM, 105.f, 19.f, "VCO1");
+		small(Fdam::NOISE_LEVEL_PARAM, 105.f, 33.f, "NOISE/EXT");
+		small(Fdam::VCO2_LEVEL_PARAM, 105.f, 47.f, "VCO2");
+		// Filter and amp, decays underneath.
+		sw2(Fdam::VCF_MODE_PARAM, 120.f, r1, "LP/HP");
+		addParam(createParamCentered<RoundLargeBlackKnob>(mm2px(Vec(137.f, r1)), module, Fdam::CUTOFF_PARAM));
+		addLabel(this, Vec(137.f, r1 - 9.f), "CUTOFF");
+		big(Fdam::RESONANCE_PARAM, 155.f, r1, "RESO");
+		sw2(Fdam::VCA_ATTACK_PARAM, 171.f, r1, "ATK F/S");
+		big(Fdam::VOLUME_PARAM, 189.f, r1, "VOLUME");
+		big(Fdam::VCF_DECAY_PARAM, 137.f, r2, "VCF DECAY");
+		big(Fdam::VCF_EG_PARAM, 155.f, r2, "VCF EG");
+		big(Fdam::NOISE_VCF_PARAM, 171.f, r2, "NOISE>VCF");
+		big(Fdam::VCA_DECAY_PARAM, 189.f, r2, "VCA DECAY");
 
-		knob(Fdam::PITCH_CURVE_PARAM, 0, r2, "CURVE");
-		addParam(createParamCentered<CKSSThree>(mm2px(Vec(col(1), r2)), module, Fdam::SEQ_PITCH_PARAM));
-		addLabel(this, Vec(col(1), r2 - 7.8f), "SEQ PITCH");
-		sw2(Fdam::VCO1_WAVE_PARAM, 2, r2, "TRI/SQR");
-		sw2(Fdam::SYNC_PARAM, 3, r2, "SYNC");
-		sw2(Fdam::VCO2_WAVE_PARAM, 4, r2, "TRI/SQR");
-		knob(Fdam::PARALLEL_PARAM, 5, r2, "PARALLEL");
-		knob(Fdam::NOISE_VCF_PARAM, 6, r2, "NOISE>VCF");
-		knob(Fdam::VCF_EG_PARAM, 7, r2, "VCF EG");
-		knob(Fdam::VCF_DECAY_PARAM, 8, r2, "VCF DECAY");
-		sw2(Fdam::VCF_MODE_PARAM, 9, r2, "LP/HP");
-		sw2(Fdam::VCA_ATTACK_PARAM, 10, r2, "ATK F/S");
-		knob(Fdam::VCA_DECAY_PARAM, 11, r2, "VCA DECAY");
+		// Sequencer: transport block on the left, then 16 steps of
+		// pitch knob / gate button / velocity knob.
+		big(Fdam::TEMPO_PARAM, 11.f, 69.f, "TEMPO");
+		small(Fdam::LENGTH_PARAM, 26.f, 69.f, "LENGTH");
+		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(mm2px(Vec(11.f, 85.f)), module,
+		                                                                                Fdam::RUN_PARAM, Fdam::RUN_LIGHT));
+		addLabel(this, Vec(11.f, 79.5f), "RUN");
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(26.f, 85.f)), module, Fdam::TRIGGER_PARAM));
+		addLabel(this, Vec(26.f, 79.5f), "TRIG");
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(11.f, 100.f)), module, Fdam::ADVANCE_PARAM));
+		addLabel(this, Vec(11.f, 94.5f), "ADV");
+		small(Fdam::DIRECTION_PARAM, 26.f, 100.f, "DIR");
+		small(Fdam::ADDRESS_MODE_PARAM, 26.f, 113.f, "ADDRESS");
 
-		// Sequencer: a pitch knob, a velocity knob and a gate button per step.
-		auto sx = [](int i) { return 18.f + 11.4f * i; };
-		const float yP = 61.f, yV = 71.5f, yG = 82.f;
-		addLabel(this, Vec(7.5f, yP), "PITCH", 5.f, dim);
-		addLabel(this, Vec(7.5f, yV), "VEL", 5.f, dim);
-		addLabel(this, Vec(7.5f, yG), "GATE", 5.f, dim);
+		auto sx = [](int i) { return 46.f + 10.1f * i; };
+		const float yN = 61.5f, yP = 70.f, yG = 84.f, yV = 98.f;
+		addLabel(this, Vec(38.f, yP), "PITCH", 4.6f, dim);
+		addLabel(this, Vec(38.f, yG), "GATE", 4.6f, dim);
+		addLabel(this, Vec(38.f, yV), "VEL", 4.6f, dim);
 		for (int i = 0; i < fdam::kSteps; i++) {
-			addLabel(this, Vec(sx(i), 55.f), std::to_string(i + 1), 5.5f, dim);
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PITCH_PARAM + i));
-			addParam(createParamCentered<Trimpot>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_VELOCITY_PARAM + i));
+			addLabel(this, Vec(sx(i), yN), std::to_string(i + 1), 5.5f, white);
+			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PITCH_PARAM + i));
 			addParam(createLightParamCentered<VCVLightBezelLatch<RedGreenBlueLight>>(
 			    mm2px(Vec(sx(i), yG)), module, Fdam::STEP_GATE_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
+			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_VELOCITY_PARAM + i));
 		}
 
-		// Transport column, right of the steps.
-		const float tx1 = 205.f, tx2 = 220.f, tx3 = 235.f;
-		auto tknob = [&](int id, float x, float y, const char* name) {
-			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(x, y)), module, id));
-			addLabel(this, Vec(x, y - 6.5f), name, 5.5f);
-		};
-		auto tbtn = [&](int id, float x, float y, const char* name) {
-			addParam(createParamCentered<VCVButton>(mm2px(Vec(x, y)), module, id));
-			addLabel(this, Vec(x, y - 5.5f), name, 5.5f);
-		};
-		tknob(Fdam::TEMPO_PARAM, tx1, 64.f, "TEMPO");
-		addParam(createLightParamCentered<VCVLightLatch<MediumSimpleLight<GreenLight>>>(mm2px(Vec(tx2, 64.f)), module,
-		                                                                                Fdam::RUN_PARAM, Fdam::RUN_LIGHT));
-		addLabel(this, Vec(tx2, 58.5f), "RUN", 5.5f);
-		tknob(Fdam::LENGTH_PARAM, tx3, 64.f, "LENGTH");
-		tbtn(Fdam::ADVANCE_PARAM, tx1, 81.f, "ADV");
-		tknob(Fdam::DIRECTION_PARAM, tx2, 81.f, "DIR");
-		tknob(Fdam::ADDRESS_MODE_PARAM, tx3, 81.f, "ADDRESS");
-		// TRIG sits between the two rows, left of the column.
-		tbtn(Fdam::TRIGGER_PARAM, 197.5f, 72.5f, "TRIG");
-
-		// Jacks: two rows of 13, inputs then (on the dark plate) outputs.
-		auto jx = [](int i) { return 11.f + 18.5f * i; };
-		const char* inNames[] = {"TRIG",    "VEL", "VCA CV",  "VCA DEC", "EXT IN", "VCF DEC", "NOISE",   "VCO DEC", "VCF MOD",
-		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",   "CLOCK",  "RESET",   "RUN",     "ADDRESS"};
+		// Patchbay: IN | IN | OUT, nine rows.
+		const float px[3] = {214.f, 226.f, 238.f};
+		auto py = [](int r) { return 19.f + 12.6f * r; };
+		const int inCol[Fdam::INPUTS_LEN] = {0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1};
+		const int inRow[Fdam::INPUTS_LEN] = {0, 1, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 6, 7};
+		const char* inNames[] = {"TRIG",   "VEL",  "VCA CV", "VCA DEC", "EXT IN", "VCF DEC", "NOISE",  "VCO DEC", "VCF MOD",
+		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS"};
 		for (int i = 0; i < Fdam::INPUTS_LEN; i++) {
-			const int row = i < 13 ? 0 : 1, c = i < 13 ? i : i - 13;
-			const float y = row == 0 ? 102.f : 118.f;
-			addInput(createInputCentered<PJ301MPort>(mm2px(Vec(jx(c), y)), module, i));
-			addLabel(this, Vec(jx(c), y - 6.3f), inNames[i], 5.5f);
+			const Vec p(px[inCol[i]], py(inRow[i]));
+			addInput(createInputCentered<PJ301MPort>(mm2px(p), module, i));
+			addLabel(this, Vec(p.x, p.y - 5.9f), inNames[i], 4.4f);
 		}
 		const char* outNames[] = {"OUT", "VCA EG", "VCF EG", "VCO EG", "VCO1", "VCO2", "TRIG", "VEL", "PITCH"};
 		for (int i = 0; i < Fdam::OUTPUTS_LEN; i++) {
-			const float x = jx(4 + i), y = 118.f;
-			addOutput(createOutputCentered<DarkPJ301MPort>(mm2px(Vec(x, y)), module, i));
-			addLabel(this, Vec(x, y - 6.3f), outNames[i], 5.5f, nvgRGB(0xff, 0xff, 0xff));
+			const Vec p(px[2], py(i));
+			addOutput(createOutputCentered<DarkPJ301MPort>(mm2px(p), module, i));
+			addLabel(this, Vec(p.x, p.y - 5.9f), outNames[i], 4.4f, white);
 		}
+		addLabel(this, Vec(220.f, 7.5f), "IN", 4.6f, dim);
+		addLabel(this, Vec(238.f, 7.5f), "OUT", 4.6f, white);
 	}
 };
 
