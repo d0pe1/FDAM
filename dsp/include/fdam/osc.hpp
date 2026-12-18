@@ -2,9 +2,19 @@
 // phase, hard sync.
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// SHAPE 0..4: 0 sine, 1 triangle, 2 saw, 3 square, 3..4 the pulse narrows from
-// 50 % to 10 %. Between the marks the neighbours crossfade. Every wave starts
-// at its peak (cos, triangle, falling saw, square high) so blends never cancel.
+// Models (SHAPE is each model's timbre control, 0..4):
+//   Classic          0 sine, 1 triangle, 2 saw, 3 square, 3..4 the pulse narrows
+//                    from 50 % to 10 %; between the marks the neighbours
+//                    crossfade. Every wave starts at its peak (cos, triangle,
+//                    falling saw, square high) so blends never cancel.
+//   PhaseDistortion  cos(2 pi w(phase)) with a piecewise-linear warp whose knee
+//                    moves from 0.5 (pure cosine) to 0.01 (a resonant, saw-like
+//                    sweep), Casio-CZ style. The slope of cos is 0 wherever the
+//                    warp bends (at w = 0.5 and at the wrap), so the wave stays
+//                    smooth: no corrections needed.
+//   Wavefold         sin(g * pi/2 * cos(2 pi phase)), g from 1 to 8: a sine
+//                    folder, smooth everywhere. Its bandwidth grows with g, so
+//                    very high folds at high pitch will alias.
 //
 // Discontinuities are corrected with a two-sample polynomial kernel. Output is
 // delayed by one sample so the correction can reach the sample *before* an
@@ -23,6 +33,8 @@ namespace fdam {
 
 struct Osc {
 	float phase = 0.f;  // [0, 1)
+	enum Model { Classic, PhaseDistortion, Wavefold };
+	int model = Classic;
 	float shape = 1.f;  // 0..4, see above
 	// Set by process(): whether the phase wrapped forward this sample, and where.
 	bool wrapped = false;
@@ -85,6 +97,8 @@ struct Osc {
 	}
 
 	float value(float ph) const {
+		if (model == PhaseDistortion) return std::cos(6.2831853f * pdWarp(ph));
+		if (model == Wavefold) return std::sin(foldGain() * 1.5707963f * std::cos(6.2831853f * ph));
 		float v = 0.f;
 		if (wSin != 0.f) v += wSin * std::cos(6.2831853f * ph);
 		if (wTri != 0.f) v += wTri * tri(ph);
@@ -95,12 +109,28 @@ struct Osc {
 	}
 	// d value / d phase.
 	float slope(float ph) const {
+		if (model != Classic) {
+			// Smooth models: a central difference is plenty for the sync correction.
+			const float e = 1e-4f;
+			return (value(ph + e < 1.f ? ph + e : ph + e - 1.f) - value(ph >= e ? ph - e : ph - e + 1.f)) / (2.f * e);
+		}
 		float d = 0.f;
 		if (wSin != 0.f) d -= wSin * 6.2831853f * std::sin(6.2831853f * ph);
 		if (wTri != 0.f) d += wTri * (ph < 0.5f ? -4.f : 4.f);
 		if (wSaw != 0.f) d -= wSaw * 2.f;
 		return d;
 	}
+
+	float amount() const {
+		float s = shape < 0.f ? 0.f : (shape > 4.f ? 4.f : shape);
+		return s / 4.f;
+	}
+	// Phase distortion: the knee moves from 0.5 to 0.01 as SHAPE rises.
+	float pdWarp(float ph) const {
+		const float d = 0.5f - 0.49f * amount();
+		return ph < d ? 0.5f * ph / d : 0.5f + 0.5f * (ph - d) / (1.f - d);
+	}
+	float foldGain() const { return 1.f + 7.f * amount(); }
 
 	void event(float p, float h, float m) {
 		float q = 1.f - p;
@@ -136,19 +166,21 @@ struct Osc {
 		// (slope -8 per phase). Backward travel reverses the jumps; the slope
 		// change keeps its sign relation to inc (see the triangle note below).
 		crossings(start, dphi, 1.0, t0, len, [&](float p) {
-			const float h = dir * 2.f * (wSaw + wSq);
-			const float m = -dir * 8.f * wTri * inc;
-			event(p, h, m);
+			if (model == Classic) {
+				const float h = dir * 2.f * (wSaw + wSq);
+				const float m = -dir * 8.f * wTri * inc;
+				event(p, h, m);
+			}
 			if (fwd && !wrapped) {
 				wrapped = true;
 				wrapAt = p;
 			}
 		});
 		// Triangle corner at 0.5: slope +8 per phase going forward.
-		if (wTri != 0.f)
+		if (model == Classic && wTri != 0.f)
 			crossings(start, dphi, 0.5, t0, len, [&](float p) { event(p, 0.f, dir * 8.f * wTri * inc); });
 		// Pulse falling edge at its width.
-		if (wSq != 0.f)
+		if (model == Classic && wSq != 0.f)
 			crossings(start, dphi, double(pw), t0, len, [&](float p) { event(p, -dir * 2.f * wSq, 0.f); });
 		const double end = start + dphi;
 		double ph = end - std::floor(end);

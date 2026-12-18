@@ -19,7 +19,8 @@ struct VoiceParams {
 	int seqPitchMod = 0;  // 0 = VCO 1&2, 1 = off, 2 = VCO 2 [M]
 	float vco1EgAmt = 0.f, vco2EgAmt = 0.f;  // -1..1, centre = none [M]
 	float vco1Freq = -1.f, vco2Freq = 0.f;   // volts, -5..5 (ten octaves around C4) [M range]
-	float vco1Shape = 1.f, vco2Shape = 1.f;  // 0 sine, 1 tri, 2 saw, 3 square, 4 narrow pulse (FDAM; the DFAM has tri/square)
+	float vco1Shape = 1.f, vco2Shape = 1.f;
+	int vco1Model = Osc::Classic, vco2Model = Osc::Classic;  // FDAM: Classic, PhaseDistortion, Wavefold  // 0 sine, 1 tri, 2 saw, 3 square, 4 narrow pulse (FDAM; the DFAM has tri/square)
 	float fmAmt = 0.f;  // VCO1 -> VCO2 linear FM depth [M]
 	bool sync = false;  // VCO2 reset by VCO1 [M]
 	float vco1Level = 0.7f, noiseLevel = 0.f, vco2Level = 0.7f;
@@ -45,6 +46,7 @@ struct VoiceIn {
 	float stepPitch = 0.f;    // -5..5 V, routed by seqPitchMod [M]
 	float vco1Cv = 0.f, vco2Cv = 0.f;  // 1 V/oct, added [M]
 	float fmAmtCv = 0.f;      // 0..8 V, added to the FM depth [M]
+	float vco1ShapeCv = 0.f, vco2ShapeCv = 0.f;  // FDAM: -5..5 V, 1.25 V per SHAPE mark (5 V spans the range)
 	float vcoDecayCv = 0.f, vcfDecayCv = 0.f, vcaDecayCv = 0.f;  // -5..5 V, added [M]
 	float noiseLevelCv = 0.f;  // 0..8 V, added [M]
 	float vcaCv = 0.f;         // 0..8 V, added to the VCA EG [M]
@@ -92,8 +94,10 @@ struct Voice {
 		const float f1 = kC4 * std::exp2(clampV(v1));
 		const float f2exp = kC4 * std::exp2(clampV(v2));
 
-		osc1.shape = P.vco1Shape;
-		osc2.shape = P.vco2Shape;
+		osc1.model = P.vco1Model;
+		osc2.model = P.vco2Model;
+		osc1.shape = P.vco1Shape + in.vco1ShapeCv * 0.8f;
+		osc2.shape = P.vco2Shape + in.vco2ShapeCv * 0.8f;
 		const float s1 = osc1.process(f1 * dt);
 		// Linear FM: Hz deviation proportional to VCO1's signal, depth squared
 		// for a usable knob; may push VCO2 through zero [M linear; I depth].

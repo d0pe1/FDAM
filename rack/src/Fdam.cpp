@@ -9,10 +9,20 @@
 
 namespace {
 // SHAPE 0..4 by name: the marks, the blend between them, the pulse width.
+// Names of the oscillator models, in fdam::Osc::Model order.
+const std::vector<std::string> kModelNames = {"Classic (sine, tri, saw, square, pulse)", "Phase distortion (CZ-style)",
+                                              "Wavefold (sine folder)"};
+const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD"};
+
+// SHAPE by name, for the oscillator's current model.
 struct ShapeQuantity : ParamQuantity {
+	const int* model = nullptr;
 	std::string getDisplayValueString() override {
 		static const char* names[] = {"Sine", "Triangle", "Saw", "Square"};
 		const float s = getValue();
+		const int m = model ? *model : 0;
+		if (m == fdam::Osc::PhaseDistortion) return string::f("Phase distortion %.0f %%", s * 25.f);
+		if (m == fdam::Osc::Wavefold) return string::f("Fold %.0f %% (gain %.1f)", s * 25.f, 1.f + 7.f * s / 4.f);
 		if (s > 3.02f) return string::f("Pulse %.0f %%", 50.f - 40.f * (s - 3.f));
 		const int i = std::min((int)s, 3);
 		const float f = s - i;
@@ -80,6 +90,8 @@ struct Fdam : Module {
 		RESET_INPUT,
 		RUN_INPUT,
 		ADDRESS_INPUT,
+		VCO1_SHAPE_INPUT,
+		VCO2_SHAPE_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -98,6 +110,7 @@ struct Fdam : Module {
 
 	fdam::Voice voice;
 	fdam::Sequencer seq;
+	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
 	int playing = 0;
 
 	dsp::SchmittTrigger clockTrig, resetTrig, trigInTrig, advanceTrig, triggerTrig;
@@ -113,12 +126,12 @@ struct Fdam : Module {
 		configSwitch(SEQ_PITCH_PARAM, 0.f, 2.f, 0.f, "Seq pitch mod", {"VCO 1 & 2", "Off", "VCO 2"});
 		configParam(VCO1_EG_PARAM, -1.f, 1.f, 0.f, "VCO 1 EG amount", " %", 0.f, 100.f);
 		configParam(VCO1_FREQ_PARAM, -5.f, 5.f, -1.f, "VCO 1 frequency", " Hz", 2.f, c4);
-		configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape (sine, tri, saw, square, pulse)");
+		configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape")->model = &vcoModel[0];
 		configParam(FM_PARAM, 0.f, 1.f, 0.f, "1 -> 2 FM amount", " %", 0.f, 100.f);
 		configSwitch(SYNC_PARAM, 0.f, 1.f, 0.f, "Hard sync", {"Off", "On"});
 		configParam(VCO2_EG_PARAM, -1.f, 1.f, 0.f, "VCO 2 EG amount", " %", 0.f, 100.f);
 		configParam(VCO2_FREQ_PARAM, -5.f, 5.f, 0.f, "VCO 2 frequency", " Hz", 2.f, c4);
-		configParam<ShapeQuantity>(VCO2_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 2 shape (sine, tri, saw, square, pulse)");
+		configParam<ShapeQuantity>(VCO2_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 2 shape")->model = &vcoModel[1];
 		configParam(PITCH_CURVE_PARAM, -1.f, 1.f, -0.6f, "VCO EG curve (sharp / linear / late drop)", " %", 0.f, 100.f);
 		// Mixer
 		configParam(VCO1_LEVEL_PARAM, 0.f, 1.f, 0.7f, "VCO 1 level", " %", 0.f, 100.f);
@@ -171,6 +184,8 @@ struct Fdam : Module {
 		configInput(RESET_INPUT, "Reset (next clock plays step 1)");
 		configInput(RUN_INPUT, "Run gate (high runs)");
 		configInput(ADDRESS_INPUT, "Address 0-10 V");
+		configInput(VCO1_SHAPE_INPUT, "VCO 1 shape CV (5 V = the whole range)");
+		configInput(VCO2_SHAPE_INPUT, "VCO 2 shape CV (5 V = the whole range)");
 		configOutput(VCA_OUTPUT, "Audio");
 		configOutput(VCA_EG_OUTPUT, "VCA EG");
 		configOutput(VCF_EG_OUTPUT, "VCF EG");
@@ -184,6 +199,21 @@ struct Fdam : Module {
 	}
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override { voice.sampleRate = e.sampleRate; }
+
+	void onReset() override { vcoModel[0] = vcoModel[1] = fdam::Osc::Classic; }
+
+	json_t* dataToJson() override {
+		json_t* root = json_object();
+		json_object_set_new(root, "vco1Model", json_integer(vcoModel[0]));
+		json_object_set_new(root, "vco2Model", json_integer(vcoModel[1]));
+		return root;
+	}
+
+	void dataFromJson(json_t* root) override {
+		const int n = (int)kModelNames.size();
+		if (json_t* v = json_object_get(root, "vco1Model")) vcoModel[0] = clamp((int)json_integer_value(v), 0, n - 1);
+		if (json_t* v = json_object_get(root, "vco2Model")) vcoModel[1] = clamp((int)json_integer_value(v), 0, n - 1);
+	}
 
 	void process(const ProcessArgs& args) override {
 		voice.sampleRate = args.sampleRate;
@@ -233,6 +263,8 @@ struct Fdam : Module {
 		P.vco2Freq = params[VCO2_FREQ_PARAM].getValue();
 		P.vco1Shape = params[VCO1_WAVE_PARAM].getValue();
 		P.vco2Shape = params[VCO2_WAVE_PARAM].getValue();
+		P.vco1Model = vcoModel[0];
+		P.vco2Model = vcoModel[1];
 		P.fmAmt = params[FM_PARAM].getValue();
 		P.sync = params[SYNC_PARAM].getValue() > 0.5f;
 		P.vco1Level = params[VCO1_LEVEL_PARAM].getValue();
@@ -269,6 +301,8 @@ struct Fdam : Module {
 		in.extAudio = inputs[EXT_AUDIO_INPUT].getVoltage();
 		in.vcfModPatched = inputs[VCF_MOD_INPUT].isConnected();
 		in.vcfMod = inputs[VCF_MOD_INPUT].getVoltage();
+		in.vco1ShapeCv = inputs[VCO1_SHAPE_INPUT].getVoltage();
+		in.vco2ShapeCv = inputs[VCO2_SHAPE_INPUT].getVoltage();
 		const fdam::VoiceOut o = voice.process(P, in);
 
 		outputs[VCA_OUTPUT].setVoltage(o.vca);
@@ -299,7 +333,25 @@ struct Fdam : Module {
 // right, decays under their sections, mixer as a narrow strip, sequencer in
 // the lower half, patchbay as IN | IN | OUT columns on the right), in FDAM's
 // own colours and labels. All positions in mm.
+// The model an oscillator runs, under its SHAPE knob.
+struct ModelLabel : PanelLabel {
+	Fdam* module = nullptr;
+	int which = 0;
+	void step() override {
+		text = kModelShort[module ? module->vcoModel[which] : 0];
+		PanelLabel::step();
+	}
+};
+
 struct FdamWidget : ModuleWidget {
+	void appendContextMenu(Menu* menu) override {
+		Fdam* m = getModule<Fdam>();
+		if (!m) return;
+		menu->addChild(new MenuSeparator);
+		menu->addChild(createIndexPtrSubmenuItem("VCO 1 model", kModelNames, &m->vcoModel[0]));
+		menu->addChild(createIndexPtrSubmenuItem("VCO 2 model", kModelNames, &m->vcoModel[1]));
+	}
+
 	FdamWidget(Fdam* module) {
 		setModule(module);
 		setPanel(createPanel(asset::plugin(pluginInstance, "res/Fdam.svg")));
@@ -341,6 +393,16 @@ struct FdamWidget : ModuleWidget {
 		addLabel(this, Vec(59.f, r2 - 9.f), "VCO2 FREQ");
 		small(Fdam::VCO1_WAVE_PARAM, 75.f, r1, "SHAPE");
 		small(Fdam::VCO2_WAVE_PARAM, 75.f, r2, "SHAPE");
+		for (int v = 0; v < 2; v++) {
+			ModelLabel* l = new ModelLabel;
+			l->module = module;
+			l->which = v;
+			l->fontSize = 4.2f;
+			l->color = nvgRGB(0xff, 0x9a, 0x4a);
+			l->box.size = mm2px(Vec(16.f, 3.f));
+			l->box.pos = mm2px(Vec(75.f, (v ? r2 : r1) + 5.6f)).minus(l->box.size.div(2));
+			addChild(l);
+		}
 		// FDAM extras next to the oscillators.
 		small(Fdam::PITCH_CURVE_PARAM, 89.f, r1, "CURVE");
 		small(Fdam::PARALLEL_PARAM, 89.f, r2, "PARALLEL");
@@ -389,11 +451,11 @@ struct FdamWidget : ModuleWidget {
 
 		// Patchbay: IN | IN | OUT, nine rows.
 		const float px[3] = {214.f, 226.f, 238.f};
-		auto py = [](int r) { return 19.f + 12.6f * r; };
-		const int inCol[Fdam::INPUTS_LEN] = {0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1};
-		const int inRow[Fdam::INPUTS_LEN] = {0, 1, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 6, 7};
+		auto py = [](int r) { return 19.f + 11.4f * r; };
+		const int inCol[Fdam::INPUTS_LEN] = {0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1};
+		const int inRow[Fdam::INPUTS_LEN] = {0, 1, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 6, 7, 8, 9};
 		const char* inNames[] = {"TRIG",   "VEL",  "VCA CV", "VCA DEC", "EXT IN", "VCF DEC", "NOISE",  "VCO DEC", "VCF MOD",
-		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS"};
+		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS", "SHAPE 1", "SHAPE 2"};
 		for (int i = 0; i < Fdam::INPUTS_LEN; i++) {
 			const Vec p(px[inCol[i]], py(inRow[i]));
 			addInput(createInputCentered<PJ301MPort>(mm2px(p), module, i));

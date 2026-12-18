@@ -275,6 +275,87 @@ static void oscillator() {
 		std::snprintf(what, sizeof what, "shape %.1f: finite, |peak| < 2, DC ~0", sh);
 		check(fin && peak < 2.0 && std::fabs(sum / n) < 0.01, what, peak, sum / n);
 	}
+	// Models: bounded, DC-free and finite over their whole SHAPE range, also
+	// through zero; phase distortion at 0 is the classic sine.
+	for (int model : {int(Osc::PhaseDistortion), int(Osc::Wavefold)}) {
+		for (float sh : {0.f, 1.f, 2.f, 3.f, 4.f}) {
+			Osc s;
+			s.model = model;
+			s.shape = sh;
+			double sum = 0, peak = 0;
+			bool fin = true;
+			const int n = 48000;
+			for (int i = 0; i < n; i++) {
+				float y = s.process(i < n / 2 ? 440.f / SR : -440.f / SR);
+				fin = fin && std::isfinite(y);
+				sum += y;
+				peak = std::fmax(peak, std::fabs(y));
+			}
+			char what[96];
+			std::snprintf(what, sizeof what, "%s shape %.0f: finite, |peak| <= 1, DC ~0",
+			              model == Osc::PhaseDistortion ? "phase distortion" : "wavefold", sh);
+			check(fin && peak <= 1.0001 && std::fabs(sum / n) < 0.01, what, peak, sum / n);
+		}
+	}
+	{
+		Osc a, b;
+		a.shape = 0.f;  // classic sine
+		b.model = Osc::PhaseDistortion;
+		b.shape = 0.f;
+		double d = 0;
+		for (int i = 0; i < 4800; i++) d = std::fmax(d, std::fabs(a.process(0.01f) - b.process(0.01f)));
+		check(d < 1e-4, "phase distortion at SHAPE 0 = the classic sine", d, 1e-4);
+	}
+	{  // Folding adds harmonics: the spectral spread grows with SHAPE.
+		auto oddEnergy = [](float sh) {
+			Osc s;
+			s.model = Osc::Wavefold;
+			s.shape = sh;
+			double hi = 0, all = 0;
+			std::vector<float> x(4800);
+			for (auto& v : x) v = s.process(100.f / SR);
+			// Energy above the fundamental: total minus the fundamental's projection.
+			double re = 0, im = 0;
+			for (size_t i = 0; i < x.size(); i++) {
+				re += x[i] * std::cos(2 * 3.141592653589793 * 100.0 * i / SR);
+				im += x[i] * std::sin(2 * 3.141592653589793 * 100.0 * i / SR);
+				all += double(x[i]) * x[i];
+			}
+			const double fund = 2 * (re * re + im * im) / x.size();
+			hi = all - fund;
+			return hi / all;
+		};
+		const double low = oddEnergy(0.5f), high = oddEnergy(4.f);
+		check(high > low + 0.3, "wavefold: more SHAPE, more harmonic energy (share above the fundamental)", low, high);
+	}
+	{  // Sync with a phase-distortion slave: still locked.
+		VoiceParams P = quiet();
+		P.vco1Freq = std::log2(480.f / kC4);
+		P.vco2Freq = std::log2(1130.f / kC4);
+		P.vco2Model = Osc::PhaseDistortion;
+		P.vco2Shape = 3.f;
+		P.sync = true;
+		auto a = render(P, {}, 9600);
+		double err = 0;
+		for (int i = 4800; i < 6800; i++) err = std::fmax(err, std::fabs(a[i].vco2 - a[i + 100].vco2));
+		check(err < 0.05, "hard sync with a phase-distortion slave: locked", err, 0.05);
+	}
+	{  // SHAPE CV: +5 V moves the shape by a full 4 marks.
+		VoiceParams P = quiet();
+		P.vco1Shape = 0.f;  // sine
+		VoiceIn in;
+		auto a = render(P, in, 4800, {});
+		in.vco1ShapeCv = 3.75f;  // -> shape 3, square
+		auto b = render(P, in, 4800, {});
+		double pa = 0, pb = 0;
+		int nearFull = 0;
+		for (int i = 480; i < 4800; i++) {
+			pa = std::fmax(pa, std::fabs(a[i].vco1));
+			pb = std::fmax(pb, std::fabs(b[i].vco1));
+			if (std::fabs(b[i].vco1) > 4.9f) nearFull++;
+		}
+		check(nearFull > 3000, "SHAPE CV 3.75 V turns the sine into a square (samples at full level)", nearFull, 3000);
+	}
 	{  // Sine is pure: 2nd and 3rd harmonics far down.
 		Osc s;
 		s.shape = 0.f;
