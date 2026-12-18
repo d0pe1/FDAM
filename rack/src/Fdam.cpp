@@ -8,6 +8,19 @@
 #include "plugin.hpp"
 
 namespace {
+// SHAPE 0..4 by name: the marks, the blend between them, the pulse width.
+struct ShapeQuantity : ParamQuantity {
+	std::string getDisplayValueString() override {
+		static const char* names[] = {"Sine", "Triangle", "Saw", "Square"};
+		const float s = getValue();
+		if (s > 3.02f) return string::f("Pulse %.0f %%", 50.f - 40.f * (s - 3.f));
+		const int i = std::min((int)s, 3);
+		const float f = s - i;
+		if (f < 0.02f || i == 3) return names[i];
+		if (f > 0.98f) return names[i + 1];
+		return string::f("%s > %s %.0f %%", names[i], names[i + 1], f * 100.f);
+	}
+};
 constexpr float kTempoDefault = 0.35266f;  // 8 Hz = 16ths at 120 BPM
 }
 
@@ -100,12 +113,12 @@ struct Fdam : Module {
 		configSwitch(SEQ_PITCH_PARAM, 0.f, 2.f, 0.f, "Seq pitch mod", {"VCO 1 & 2", "Off", "VCO 2"});
 		configParam(VCO1_EG_PARAM, -1.f, 1.f, 0.f, "VCO 1 EG amount", " %", 0.f, 100.f);
 		configParam(VCO1_FREQ_PARAM, -5.f, 5.f, -1.f, "VCO 1 frequency", " Hz", 2.f, c4);
-		configSwitch(VCO1_WAVE_PARAM, 0.f, 1.f, 1.f, "VCO 1 wave", {"Triangle", "Square"});
+		configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape (sine, tri, saw, square, pulse)");
 		configParam(FM_PARAM, 0.f, 1.f, 0.f, "1 -> 2 FM amount", " %", 0.f, 100.f);
 		configSwitch(SYNC_PARAM, 0.f, 1.f, 0.f, "Hard sync", {"Off", "On"});
 		configParam(VCO2_EG_PARAM, -1.f, 1.f, 0.f, "VCO 2 EG amount", " %", 0.f, 100.f);
 		configParam(VCO2_FREQ_PARAM, -5.f, 5.f, 0.f, "VCO 2 frequency", " Hz", 2.f, c4);
-		configSwitch(VCO2_WAVE_PARAM, 0.f, 1.f, 1.f, "VCO 2 wave", {"Triangle", "Square"});
+		configParam<ShapeQuantity>(VCO2_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 2 shape (sine, tri, saw, square, pulse)");
 		configParam(PITCH_CURVE_PARAM, -1.f, 1.f, -0.6f, "VCO EG curve (sharp / linear / late drop)", " %", 0.f, 100.f);
 		// Mixer
 		configParam(VCO1_LEVEL_PARAM, 0.f, 1.f, 0.7f, "VCO 1 level", " %", 0.f, 100.f);
@@ -218,8 +231,8 @@ struct Fdam : Module {
 		P.vco2EgAmt = params[VCO2_EG_PARAM].getValue();
 		P.vco1Freq = params[VCO1_FREQ_PARAM].getValue();
 		P.vco2Freq = params[VCO2_FREQ_PARAM].getValue();
-		P.vco1Square = params[VCO1_WAVE_PARAM].getValue() > 0.5f;
-		P.vco2Square = params[VCO2_WAVE_PARAM].getValue() > 0.5f;
+		P.vco1Shape = params[VCO1_WAVE_PARAM].getValue();
+		P.vco2Shape = params[VCO2_WAVE_PARAM].getValue();
 		P.fmAmt = params[FM_PARAM].getValue();
 		P.sync = params[SYNC_PARAM].getValue() > 0.5f;
 		P.vco1Level = params[VCO1_LEVEL_PARAM].getValue();
@@ -326,8 +339,8 @@ struct FdamWidget : ModuleWidget {
 		addLabel(this, Vec(59.f, r1 - 9.f), "VCO1 FREQ");
 		addParam(createParamCentered<RoundLargeBlackKnob>(mm2px(Vec(59.f, r2)), module, Fdam::VCO2_FREQ_PARAM));
 		addLabel(this, Vec(59.f, r2 - 9.f), "VCO2 FREQ");
-		sw2(Fdam::VCO1_WAVE_PARAM, 75.f, r1, "TRI/SQR");
-		sw2(Fdam::VCO2_WAVE_PARAM, 75.f, r2, "TRI/SQR");
+		small(Fdam::VCO1_WAVE_PARAM, 75.f, r1, "SHAPE");
+		small(Fdam::VCO2_WAVE_PARAM, 75.f, r2, "SHAPE");
 		// FDAM extras next to the oscillators.
 		small(Fdam::PITCH_CURVE_PARAM, 89.f, r1, "CURVE");
 		small(Fdam::PARALLEL_PARAM, 89.f, r2, "PARALLEL");

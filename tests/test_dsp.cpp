@@ -212,18 +212,18 @@ static void oscillator() {
 	std::printf("-- oscillator\n");
 	// Band-limiting: a 4.7 kHz square at 48 kHz. Compare the energy that folds
 	// back between harmonics (aliases) with a naive square.
-	auto aliasRatio = [](bool blep) {
+	auto aliasRatio = [](bool blep, float shape) {
 		const int n = 48000;
 		const float f = 4700.f;
 		std::vector<float> x(n);
 		Osc o;
-		o.square = true;
+		o.shape = shape;
 		float ph = 0;
 		for (int i = 0; i < n; i++) {
 			if (blep)
 				x[i] = o.process(f / SR);
 			else {
-				x[i] = ph < 0.5f ? 1.f : -1.f;
+				x[i] = shape >= 3.f ? (ph < 0.5f ? 1.f : -1.f) : 1.f - 2.f * ph;
 				ph += f / SR;
 				if (ph >= 1) ph -= 1;
 			}
@@ -239,8 +239,8 @@ static void oscillator() {
 		};
 		double fund = mag(f);
 		double worst = 0;
-		// Images of odd harmonics fold to |k f mod SR|; probe those that are not harmonics.
-		for (int k = 3; k <= 21; k += 2) {
+		// Images of the harmonics fold to |k f mod SR|; probe those that are not harmonics.
+		for (int k = 3; k <= 21; k++) {
 			double a = std::fmod(k * f, SR);
 			if (a > SR / 2) a = SR - a;
 			bool harmonic = std::fabs(std::remainder(a, f)) < 1;
@@ -248,8 +248,62 @@ static void oscillator() {
 		}
 		return 20 * std::log10(worst / fund);
 	};
-	double naive = aliasRatio(false), blep = aliasRatio(true);
+	double naive = aliasRatio(false, 3.f), blep = aliasRatio(true, 3.f);
 	check(blep < naive - 15, "polyBLEP square: aliases >15 dB below a naive square (dB rel. fundamental)", blep, naive);
+	// The two-sample kernel gains less on the saw (its strongest aliases sit
+	// near Nyquist, where a short kernel is weakest): 11 dB measured. More
+	// needs oversampling or a longer kernel.
+	naive = aliasRatio(false, 2.f);
+	blep = aliasRatio(true, 2.f);
+	check(blep < naive - 10, "polyBLEP saw: aliases >10 dB below a naive saw (dB rel. fundamental)", blep, naive);
+
+	// Every shape, and the blends between them: bounded, no DC (the narrow
+	// pulse included), finite.
+	for (float sh : {0.f, 0.5f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 3.5f, 4.f}) {
+		Osc s;
+		s.shape = sh;
+		double sum = 0, peak = 0;
+		bool fin = true;
+		const int n = 48000;
+		for (int i = 0; i < n; i++) {
+			float y = s.process(440.f / SR);
+			fin = fin && std::isfinite(y);
+			sum += y;
+			peak = std::fmax(peak, std::fabs(y));
+		}
+		char what[96];
+		std::snprintf(what, sizeof what, "shape %.1f: finite, |peak| < 2, DC ~0", sh);
+		check(fin && peak < 2.0 && std::fabs(sum / n) < 0.01, what, peak, sum / n);
+	}
+	{  // Sine is pure: 2nd and 3rd harmonics far down.
+		Osc s;
+		s.shape = 0.f;
+		const int n = 48000;
+		std::vector<float> x(n);
+		for (int i = 0; i < n; i++) x[i] = s.process(1000.f / SR);
+		auto mag = [&](double fr) {
+			double re = 0, im = 0;
+			for (int i = 0; i < n; i++) {
+				double w = 0.5 - 0.5 * std::cos(2 * 3.141592653589793 * i / n);
+				re += w * x[i] * std::cos(2 * 3.141592653589793 * fr * i / SR);
+				im += w * x[i] * std::sin(2 * 3.141592653589793 * fr * i / SR);
+			}
+			return std::sqrt(re * re + im * im);
+		};
+		double h2 = 20 * std::log10(mag(2000) / mag(1000)), h3 = 20 * std::log10(mag(3000) / mag(1000));
+		check(h2 < -80 && h3 < -80, "shape 0 is a pure sine (2nd, 3rd harmonic dB)", h2, h3);
+	}
+	{  // Sync with a saw: still locked to the master's period.
+		VoiceParams P = quiet();
+		P.vco1Freq = std::log2(480.f / kC4);
+		P.vco2Freq = std::log2(1130.f / kC4);
+		P.vco2Shape = 2.f;
+		P.sync = true;
+		auto a = render(P, {}, 9600);
+		double err = 0;
+		for (int i = 4800; i < 6800; i++) err = std::fmax(err, std::fabs(a[i].vco2 - a[i + 100].vco2));
+		check(err < 0.05, "hard sync with a saw slave: locked", err, 0.05);
+	}
 
 	// Through-zero: negative increments run the phase backwards and stay finite.
 	Osc o;

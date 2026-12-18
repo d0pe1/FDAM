@@ -19,7 +19,7 @@ struct VoiceParams {
 	int seqPitchMod = 0;  // 0 = VCO 1&2, 1 = off, 2 = VCO 2 [M]
 	float vco1EgAmt = 0.f, vco2EgAmt = 0.f;  // -1..1, centre = none [M]
 	float vco1Freq = -1.f, vco2Freq = 0.f;   // volts, -5..5 (ten octaves around C4) [M range]
-	bool vco1Square = false, vco2Square = false;
+	float vco1Shape = 1.f, vco2Shape = 1.f;  // 0 sine, 1 tri, 2 saw, 3 square, 4 narrow pulse (FDAM; the DFAM has tri/square)
 	float fmAmt = 0.f;  // VCO1 -> VCO2 linear FM depth [M]
 	bool sync = false;  // VCO2 reset by VCO1 [M]
 	float vco1Level = 0.7f, noiseLevel = 0.f, vco2Level = 0.7f;
@@ -79,10 +79,10 @@ struct Voice {
 			vcfEg.trigger(v);
 			vcaEg.trigger(v);
 		}
-		const float eVco = vcoEg.process(dt, 0.001f, decaySeconds(P.vcoDecay + in.vcoDecayCv / 10.f), P.pitchCurve);
-		const float eVcf = vcfEg.process(dt, 0.001f, decaySeconds(P.vcfDecay + in.vcfDecayCv / 10.f), -0.5f);
+		const float eVco = vcoEg.process(dt, 0.001f, vcoT.get(P.vcoDecay + in.vcoDecayCv / 10.f), P.pitchCurve);
+		const float eVcf = vcfEg.process(dt, 0.001f, vcfT.get(P.vcfDecay + in.vcfDecayCv / 10.f), -0.5f);
 		const float eVca = vcaEg.process(dt, P.vcaSlowAttack ? 0.1f : 0.001f,
-		                                 decaySeconds(P.vcaDecay + in.vcaDecayCv / 10.f), -0.5f);
+		                                 vcaT.get(P.vcaDecay + in.vcaDecayCv / 10.f), -0.5f);
 
 		// Pitch: knob + CV + routed step pitch + signed VCO EG (up to 5 octaves) [M/I].
 		const float route1 = P.seqPitchMod == 0 ? 1.f : 0.f;
@@ -92,8 +92,8 @@ struct Voice {
 		const float f1 = kC4 * std::exp2(clampV(v1));
 		const float f2exp = kC4 * std::exp2(clampV(v2));
 
-		osc1.square = P.vco1Square;
-		osc2.square = P.vco2Square;
+		osc1.shape = P.vco1Shape;
+		osc2.shape = P.vco2Shape;
 		const float s1 = osc1.process(f1 * dt);
 		// Linear FM: Hz deviation proportional to VCO1's signal, depth squared
 		// for a usable knob; may push VCO2 through zero [M linear; I depth].
@@ -133,6 +133,18 @@ struct Voice {
 	}
 
   private:
+	// Decay time for a knob + CV position, recomputed only when it moves.
+	struct DecayTime {
+		float knob = -1.f, seconds = 0.f;
+		float get(float k) {
+			if (k != knob) {
+				knob = k;
+				seconds = decaySeconds(k);
+			}
+			return seconds;
+		}
+	};
+	DecayTime vcoT, vcfT, vcaT;
 	static float sq(float x) { return x * x; }
 	static float clampV(float v) { return v < -8.f ? -8.f : (v > 7.f ? 7.f : v); }
 };
