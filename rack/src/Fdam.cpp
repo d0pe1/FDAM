@@ -11,8 +11,8 @@ namespace {
 // SHAPE 0..4 by name: the marks, the blend between them, the pulse width.
 // Names of the oscillator models, in fdam::Osc::Model order.
 const std::vector<std::string> kModelNames = {"Classic (sine, tri, saw, square, pulse)", "Phase distortion (CZ-style)",
-                                              "Wavefold (sine folder)"};
-const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD"};
+                                              "Wavefold (sine folder)", "Wavetable (8 built-in frames)"};
+const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD", "WAVETABLE"};
 
 // SHAPE by name, for the oscillator's current model.
 struct ShapeQuantity : ParamQuantity {
@@ -23,6 +23,14 @@ struct ShapeQuantity : ParamQuantity {
 		const int m = model ? *model : 0;
 		if (m == fdam::Osc::PhaseDistortion) return string::f("Phase distortion %.0f %%", s * 25.f);
 		if (m == fdam::Osc::Wavefold) return string::f("Fold %.0f %% (gain %.1f)", s * 25.f, 1.f + 7.f * s / 4.f);
+		if (m == fdam::Osc::Wavetable) {
+			const float pos = s / 4.f * float(fdam::WavetableBank::kFrames - 1);
+			const int f = std::min((int)pos, fdam::WavetableBank::kFrames - 1);
+			const float fr = pos - f;
+			if (fr < 0.02f || f == fdam::WavetableBank::kFrames - 1) return fdam::WavetableBank::frameName(f);
+			if (fr > 0.98f) return fdam::WavetableBank::frameName(f + 1);
+			return string::f("%s > %s %.0f %%", fdam::WavetableBank::frameName(f), fdam::WavetableBank::frameName(f + 1), fr * 100.f);
+		}
 		if (s > 3.02f) return string::f("Pulse %.0f %%", 50.f - 40.f * (s - 3.f));
 		const int i = std::min((int)s, 3);
 		const float f = s - i;
@@ -121,6 +129,7 @@ struct Fdam : Module {
 
 	Fdam() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
+		fdam::wavetables();  // build the shared bank here (~30 ms once), never in the audio thread
 		const float c4 = fdam::kC4;
 		// Oscillators
 		configParam(VCO_DECAY_PARAM, 0.f, 1.f, 0.25f, "VCO decay", " s", 1000.f, 0.01f);

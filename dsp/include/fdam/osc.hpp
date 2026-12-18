@@ -14,7 +14,11 @@
 //                    smooth: no corrections needed.
 //   Wavefold         sin(g * pi/2 * cos(2 pi phase)), g from 1 to 8: a sine
 //                    folder, smooth everywhere. Its bandwidth grows with g, so
-//                    very high folds at high pitch will alias.
+//                    very high folds at high pitch alias without oversampling.
+//   Wavetable        SHAPE scans the 8 built-in frames (wavetable.hpp). Each
+//                    frame is band-limited per mip level: the oscillator uses a
+//                    level whose top harmonic stays below Nyquist and blends to
+//                    the next one continuously as the pitch rises.
 //
 // Discontinuities are corrected with a two-sample polynomial kernel. Output is
 // delayed by one sample so the correction can reach the sample *before* an
@@ -29,11 +33,13 @@
 #pragma once
 #include <cmath>
 
+#include "wavetable.hpp"
+
 namespace fdam {
 
 struct Osc {
 	float phase = 0.f;  // [0, 1)
-	enum Model { Classic, PhaseDistortion, Wavefold };
+	enum Model { Classic, PhaseDistortion, Wavefold, Wavetable };
 	int model = Classic;
 	float shape = 1.f;  // 0..4, see above
 	// Set by process(): whether the phase wrapped forward this sample, and where.
@@ -47,6 +53,7 @@ struct Osc {
 		if (inc > 0.45f) inc = 0.45f;
 		if (inc < -0.45f) inc = -0.45f;
 		mix();
+		if (model == Wavetable) wtSetup(inc);
 		wrapped = false;
 		cur = 0.f;
 		if (syncAt > 0.f && syncAt <= 1.f) {
@@ -99,6 +106,14 @@ struct Osc {
 	float value(float ph) const {
 		if (model == PhaseDistortion) return std::cos(6.2831853f * pdWarp(ph));
 		if (model == Wavefold) return std::sin(foldGain() * 1.5707963f * std::cos(6.2831853f * ph));
+		if (model == Wavetable) {
+			const WavetableBank& b = wavetables();
+			const float a = (1.f - wtLevelMix) * b.sample(wtFrame, wtLevel, ph) + wtLevelMix * b.sample(wtFrame, wtLevel + 1, ph);
+			if (wtFrameMix == 0.f) return a;
+			const float c = (1.f - wtLevelMix) * b.sample(wtFrame + 1, wtLevel, ph) +
+			                wtLevelMix * b.sample(wtFrame + 1, wtLevel + 1, ph);
+			return a + (c - a) * wtFrameMix;
+		}
 		float v = 0.f;
 		if (wSin != 0.f) v += wSin * std::cos(6.2831853f * ph);
 		if (wTri != 0.f) v += wTri * tri(ph);
@@ -131,6 +146,38 @@ struct Osc {
 		return ph < d ? 0.5f * ph / d : 0.5f + 0.5f * (ph - d) / (1.f - d);
 	}
 	float foldGain() const { return 1.f + 7.f * amount(); }
+
+	// Wavetable: which frames and mip levels this sample reads.
+	int wtFrame = 0, wtLevel = 0;
+	float wtFrameMix = 0.f, wtLevelMix = 0.f;
+	void wtSetup(float inc) {
+		const float pos = amount() * float(WavetableBank::kFrames - 1);
+		wtFrame = int(pos);
+		if (wtFrame >= WavetableBank::kFrames - 1) {
+			wtFrame = WavetableBank::kFrames - 1;
+			wtFrameMix = 0.f;
+		}
+		else {
+			wtFrameMix = pos - float(wtFrame);
+		}
+		// Level m+1 holds harmonics up to 512 >> (m+1), below Nyquist while
+		// lv = log2(1024 |inc|) <= m+1; blend it towards m+2 across the octave.
+		const float ai = std::fabs(inc);
+		const float lv = ai > 0.f ? std::log2(1024.f * ai) : -1.f;
+		if (lv < 0.f) {
+			wtLevel = 0;
+			wtLevelMix = 0.f;
+		}
+		else {
+			const int m = int(lv);
+			wtLevel = m + 1;
+			wtLevelMix = lv - float(m);
+			if (wtLevel >= WavetableBank::kLevels - 1) {
+				wtLevel = WavetableBank::kLevels - 2;
+				wtLevelMix = 1.f;
+			}
+		}
+	}
 
 	void event(float p, float h, float m) {
 		float q = 1.f - p;

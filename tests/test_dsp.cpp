@@ -277,7 +277,7 @@ static void oscillator() {
 	}
 	// Models: bounded, DC-free and finite over their whole SHAPE range, also
 	// through zero; phase distortion at 0 is the classic sine.
-	for (int model : {int(Osc::PhaseDistortion), int(Osc::Wavefold)}) {
+	for (int model : {int(Osc::PhaseDistortion), int(Osc::Wavefold), int(Osc::Wavetable)}) {
 		for (float sh : {0.f, 1.f, 2.f, 3.f, 4.f}) {
 			Osc s;
 			s.model = model;
@@ -293,7 +293,7 @@ static void oscillator() {
 			}
 			char what[96];
 			std::snprintf(what, sizeof what, "%s shape %.0f: finite, |peak| <= 1, DC ~0",
-			              model == Osc::PhaseDistortion ? "phase distortion" : "wavefold", sh);
+			              model == Osc::PhaseDistortion ? "phase distortion" : model == Osc::Wavefold ? "wavefold" : "wavetable", sh);
 			check(fin && peak <= 1.0001 && std::fabs(sum / n) < 0.01, what, peak, sum / n);
 		}
 	}
@@ -305,6 +305,34 @@ static void oscillator() {
 		double d = 0;
 		for (int i = 0; i < 4800; i++) d = std::fmax(d, std::fabs(a.process(0.01f) - b.process(0.01f)));
 		check(d < 1e-4, "phase distortion at SHAPE 0 = the classic sine", d, 1e-4);
+		Osc w;
+		w.model = Osc::Wavetable;
+		w.shape = 0.f;
+		Osc c;
+		c.shape = 0.f;
+		double dw = 0;
+		for (int i = 0; i < 4800; i++) dw = std::fmax(dw, std::fabs(c.process(0.01f) - w.process(0.01f)));
+		check(dw < 1e-3, "wavetable frame 1 (SHAPE 0) = the sine", dw, 1e-3);
+	}
+	{  // Wavetable sweep 200 Hz -> 12 kHz: the mip blend leaves no level jumps. 40 ms windows
+		// hold 8+ whole cycles (shorter ones measure where the cycle is cut, not the level).
+		Osc w;
+		w.model = Osc::Wavetable;
+		w.shape = 4.f * 2.f / 7.f;  // the saw frame
+		const int n = 96000, win = 1920;
+		double prev = -1, worst = 1;
+		for (int b = 0; b < n / win; b++) {
+			double e = 0;
+			for (int i = 0; i < win; i++) {
+				const double t = double(b * win + i) / n;
+				const float y = w.process(float(200.0 * std::pow(60.0, t) / SR));
+				e += double(y) * y;
+			}
+			const double r = std::sqrt(e / win);
+			if (prev > 0) worst = std::fmax(worst, std::fmax(r / prev, prev / r));
+			prev = r;
+		}
+		check(worst < 1.15, "wavetable sweep: RMS changes < 15 % between 40 ms windows", worst, 1.15);
 	}
 	{  // Folding adds harmonics: the spectral spread grows with SHAPE.
 		auto oddEnergy = [](float sh) {
@@ -497,6 +525,9 @@ static void oversampling() {
 		std::printf("     wavefold max at 3 kHz, energy off the harmonics: 1x %.1f dB, 2x %.1f dB, 4x %.1f dB\n", f1, f2, f4);
 		check(f4 < f1 - 20, "4x cuts wavefold aliasing by > 20 dB", f1, f4);
 		check(f2 < f1 - 10, "2x cuts wavefold aliasing by > 10 dB", f1, f2);
+		const double wt = vco1Spectrum(Osc::Wavetable, 4.f * 2.f / 7.f, 1);
+		std::printf("     wavetable saw frame at 3 kHz, no oversampling: %.1f dB\n", wt);
+		check(wt < -60, "wavetable saw frame alias-free without oversampling (< -60 dB)", wt, -60);
 		const double s1 = vco1Spectrum(Osc::Classic, 2.f, 1), s4 = vco1Spectrum(Osc::Classic, 2.f, 4);
 		std::printf("     saw at 3 kHz: 1x %.1f dB, 4x %.1f dB\n", s1, s4);
 		check(s4 < s1 - 10, "4x cuts saw aliasing by > 10 dB", s1, s4);
