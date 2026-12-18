@@ -111,6 +111,7 @@ struct Fdam : Module {
 	fdam::Voice voice;
 	fdam::Sequencer seq;
 	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
+	int oversample = 2;  // 1, 2 or 4 (right-click menu); 2x already removes audible-band aliasing
 	int playing = 0;
 
 	dsp::SchmittTrigger clockTrig, resetTrig, trigInTrig, advanceTrig, triggerTrig;
@@ -200,12 +201,16 @@ struct Fdam : Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override { voice.sampleRate = e.sampleRate; }
 
-	void onReset() override { vcoModel[0] = vcoModel[1] = fdam::Osc::Classic; }
+	void onReset() override {
+		vcoModel[0] = vcoModel[1] = fdam::Osc::Classic;
+		oversample = 2;
+	}
 
 	json_t* dataToJson() override {
 		json_t* root = json_object();
 		json_object_set_new(root, "vco1Model", json_integer(vcoModel[0]));
 		json_object_set_new(root, "vco2Model", json_integer(vcoModel[1]));
+		json_object_set_new(root, "oversample", json_integer(oversample));
 		return root;
 	}
 
@@ -213,6 +218,10 @@ struct Fdam : Module {
 		const int n = (int)kModelNames.size();
 		if (json_t* v = json_object_get(root, "vco1Model")) vcoModel[0] = clamp((int)json_integer_value(v), 0, n - 1);
 		if (json_t* v = json_object_get(root, "vco2Model")) vcoModel[1] = clamp((int)json_integer_value(v), 0, n - 1);
+		if (json_t* v = json_object_get(root, "oversample")) {
+			const int o = (int)json_integer_value(v);
+			oversample = (o == 1 || o == 4) ? o : 2;
+		}
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -265,6 +274,7 @@ struct Fdam : Module {
 		P.vco2Shape = params[VCO2_WAVE_PARAM].getValue();
 		P.vco1Model = vcoModel[0];
 		P.vco2Model = vcoModel[1];
+		P.oversample = oversample;
 		P.fmAmt = params[FM_PARAM].getValue();
 		P.sync = params[SYNC_PARAM].getValue() > 0.5f;
 		P.vco1Level = params[VCO1_LEVEL_PARAM].getValue();
@@ -350,6 +360,10 @@ struct FdamWidget : ModuleWidget {
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createIndexPtrSubmenuItem("VCO 1 model", kModelNames, &m->vcoModel[0]));
 		menu->addChild(createIndexPtrSubmenuItem("VCO 2 model", kModelNames, &m->vcoModel[1]));
+		menu->addChild(createIndexSubmenuItem(
+		    "Anti-aliasing (oversampling)", {"Off (1x)", "2x (default)", "4x"},
+		    [=]() { return m->oversample == 4 ? 2 : m->oversample == 2 ? 1 : 0; },
+		    [=](int i) { m->oversample = i == 2 ? 4 : i == 1 ? 2 : 1; }));
 	}
 
 	FdamWidget(Fdam* module) {

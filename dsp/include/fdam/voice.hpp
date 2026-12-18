@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "osc.hpp"
+#include "oversample.hpp"
 #include "parts.hpp"
 
 namespace fdam {
@@ -35,6 +36,7 @@ struct VoiceParams {
 	float volume = 0.8f;
 	// FDAM additions (not on the DFAM):
 	float pitchCurve = -0.6f;  // VCO EG curve, -1 sharp .. 0 linear .. +1 late drop
+	int oversample = 1;        // 1, 2 or 4: the audio path's rate multiple
 	float parallel = 0.f;      // unfiltered mixer signal added after the filter
 };
 
@@ -67,6 +69,7 @@ struct Voice {
 	DecayEnv vcoEg, vcfEg, vcaEg;
 	Ladder vcf;
 	Noise noise;
+	Decimator decVca, decVco1, decVco2;
 	float sampleRate = 48000.f;
 
 	VoiceOut process(const VoiceParams& P, const VoiceIn& in) {
@@ -98,38 +101,48 @@ struct Voice {
 		osc2.model = P.vco2Model;
 		osc1.shape = P.vco1Shape + in.vco1ShapeCv * 0.8f;
 		osc2.shape = P.vco2Shape + in.vco2ShapeCv * 0.8f;
-		const float s1 = osc1.process(f1 * dt);
+		// The audio path runs at `oversample` x the rate, then is decimated:
+		// FM, sync, folding and the saturating stages alias far less [I].
+		const int os = (P.oversample == 2 || P.oversample == 4) ? P.oversample : 1;
+		decVca.factor = decVco1.factor = decVco2.factor = os;
+		const float dto = dt / float(os), srO = sampleRate * float(os);
 		// Linear FM: Hz deviation proportional to VCO1's signal, depth squared
 		// for a usable knob; may push VCO2 through zero [M linear; I depth].
 		float fm = P.fmAmt + in.fmAmtCv / 8.f;
 		fm = fm < 0.f ? 0.f : (fm > 1.f ? 1.f : fm);
-		const float f2 = f2exp + fm * fm * 8000.f * s1;
-		const float s2 = osc2.process(f2 * dt, (P.sync && osc1.wrapped) ? osc1.wrapAt : -1.f);
-		o.vco1 = 5.f * s1;
-		o.vco2 = 5.f * s2;
-
-		// Mixer: VCO1 + noise/ext + VCO2, saturating when driven [M topology, I curve].
-		const float white = noise.next();
 		float nl = P.noiseLevel + in.noiseLevelCv / 8.f;
 		nl = nl < 0.f ? 0.f : (nl > 1.f ? 1.f : nl);
-		const float third = in.extAudioPatched ? in.extAudio / 5.f : white;
-		const float sum = sq(P.vco1Level) * s1 + sq(nl) * third + sq(P.vco2Level) * s2;
-		const float mix = std::tanh(2.f * sum);
-
-		// Filter: knob + signed VCF EG (up to 8 octaves) + noise/VCF mod (up to 4) [M/I].
-		const float modSrc = in.vcfModPatched ? in.vcfMod / 5.f : white;
-		const float oct = 4.3219f + P.cutoff * 9.9658f        // log2(20) .. log2(20000)
-		                  + P.vcfEgAmt * 8.f * eVcf + P.noiseVcfMod * 4.f * modSrc;
-		// A whisper of noise lets the ladder self-oscillate from silence, as
-		// the analog one does.
-		vcf.process(mix + 1e-5f * white, std::exp2(oct), P.resonance * 4.2f, sampleRate);
-		float filtered = P.vcfHighpass ? vcf.hp : vcf.lp;
-		filtered += P.parallel * mix;
-
 		// VCA: EG + CV, then volume [M].
 		float gain = eVca + in.vcaCv / 8.f;
 		gain = gain < 0.f ? 0.f : (gain > 1.5f ? 1.5f : gain);
-		o.vca = 5.5f * std::tanh(6.f * P.volume * gain * filtered / 5.5f);  // about +-5 V, soft-limited [I]
+		const float cutoffOct = 4.3219f + P.cutoff * 9.9658f + P.vcfEgAmt * 8.f * eVcf;  // log2(20) .. log2(20000) + EG
+		float yVca[4], y1[4], y2[4];
+		for (int k = 0; k < os; k++) {
+			const float s1 = osc1.process(f1 * dto);
+			const float f2 = f2exp + fm * fm * 8000.f * s1;
+			const float s2 = osc2.process(f2 * dto, (P.sync && osc1.wrapped) ? osc1.wrapAt : -1.f);
+
+			// Mixer: VCO1 + noise/ext + VCO2, saturating when driven [M topology, I curve].
+			const float white = noise.next();
+			const float third = in.extAudioPatched ? in.extAudio / 5.f : white;
+			const float sum = sq(P.vco1Level) * s1 + sq(nl) * third + sq(P.vco2Level) * s2;
+			const float mix = std::tanh(2.f * sum);
+
+			// Filter: knob + signed VCF EG (up to 8 octaves) + noise/VCF mod (up to 4) [M/I].
+			const float modSrc = in.vcfModPatched ? in.vcfMod / 5.f : white;
+			// A whisper of noise lets the ladder self-oscillate from silence, as
+			// the analog one does.
+			vcf.process(mix + 1e-5f * white, std::exp2(cutoffOct + P.noiseVcfMod * 4.f * modSrc), P.resonance * 4.2f, srO);
+			float filtered = P.vcfHighpass ? vcf.hp : vcf.lp;
+			filtered += P.parallel * mix;
+
+			yVca[k] = 5.5f * std::tanh(6.f * P.volume * gain * filtered / 5.5f);  // about +-5 V, soft-limited [I]
+			y1[k] = 5.f * s1;
+			y2[k] = 5.f * s2;
+		}
+		o.vca = decVca.process(yVca);
+		o.vco1 = decVco1.process(y1);
+		o.vco2 = decVco2.process(y2);
 		o.vcaEg = 8.f * eVca;
 		o.vcfEg = 8.f * eVcf;
 		o.vcoEg = 8.f * eVco;

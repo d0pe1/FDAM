@@ -400,6 +400,123 @@ static void oscillator() {
 	check(finite && lo > -1.3f && hi < 1.3f, "through-zero triangle: finite and bounded", lo, hi);
 }
 
+
+// Radix-2 FFT magnitude^2 of a real signal (n a power of two), Hann-windowed.
+static std::vector<double> powerSpectrum(const std::vector<float>& x) {
+	const size_t n = x.size();
+	std::vector<double> re(n), im(n, 0.0);
+	for (size_t i = 0; i < n; i++) re[i] = x[i] * (0.5 - 0.5 * std::cos(2 * 3.141592653589793 * i / n));
+	for (size_t i = 1, j = 0; i < n; i++) {
+		size_t bit = n >> 1;
+		for (; j & bit; bit >>= 1) j ^= bit;
+		j ^= bit;
+		if (i < j) {
+			std::swap(re[i], re[j]);
+			std::swap(im[i], im[j]);
+		}
+	}
+	for (size_t len = 2; len <= n; len <<= 1) {
+		const double a = -2 * 3.141592653589793 / len;
+		for (size_t i = 0; i < n; i += len)
+			for (size_t k = 0; k < len / 2; k++) {
+				const double wr = std::cos(a * k), wi = std::sin(a * k);
+				const double ur = re[i + k], ui = im[i + k];
+				const double vr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+				const double vi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+				re[i + k] = ur + vr;
+				im[i + k] = ui + vi;
+				re[i + k + len / 2] = ur - vr;
+				im[i + k + len / 2] = ui - vi;
+			}
+	}
+	std::vector<double> p(n / 2);
+	for (size_t i = 0; i < n / 2; i++) p[i] = re[i] * re[i] + im[i] * im[i];
+	return p;
+}
+
+// Share of energy (dB) below 16 kHz that is not on a harmonic of `binF` (the fundamental's bin).
+// Above 16 kHz the decimators' transition band folds some content back: inaudible, not counted.
+static double inharmonicDb(const std::vector<float>& x, int binF) {
+	auto p = powerSpectrum(x);
+	double harm = 0, other = 0;
+	const size_t top = size_t(16000.0 / (48000.0 / (2.0 * p.size())));
+	for (size_t b = 1; b < top && b < p.size(); b++) {
+		const int r = int(b % binF);
+		const bool onHarmonic = r <= 3 || r >= binF - 3;
+		(onHarmonic ? harm : other) += p[b];
+	}
+	return 10 * std::log10(other / (harm + other));
+}
+
+static void oversampling() {
+	std::printf("-- oversampling\n");
+	{  // Decimator: passband flat, stopband deep.
+		auto run = [](int factor, double fIn, double srIn) {
+			Decimator d;
+			d.factor = factor;
+			double sumSq = 0; int cnt = 0;
+			float buf[4];
+			for (int i = 0; i < 48000; i++) {
+				for (int k = 0; k < factor; k++) {
+					const double t = double(i * factor + k) / srIn;
+					buf[k] = float(std::sin(2 * 3.141592653589793 * fIn * t));
+				}
+				const float y = d.process(buf);
+				if (i > 4800) { sumSq += double(y) * y; cnt++; }
+			}
+			return 20 * std::log10(std::sqrt(2.0 * sumSq / cnt));  // RMS of a unit sine is 1/sqrt 2
+		};
+		const double pass2 = run(2, 1000, 96000), pass4 = run(4, 1000, 192000);
+		check(std::fabs(pass2) < 0.05 && std::fabs(pass4) < 0.05, "decimator passband: 1 kHz within 0.05 dB (2x, 4x)", pass2, pass4);
+		const double pass2hi = run(2, 16000, 96000);
+		check(std::fabs(pass2hi) < 0.5, "decimator passband: 16 kHz within 0.5 dB (2x)", pass2hi, 0.5);
+		// 33 kHz at 96 kHz would fold onto 15 kHz at 48 kHz.
+		const double stop2 = run(2, 33000, 96000), stop4 = run(4, 33000, 192000);
+		check(stop2 < -70 && stop4 < -70, "decimator stopband: 33 kHz below -70 dB (2x, 4x)", stop2, stop4);
+	}
+	// The voice: VCO1 alone at 513 bins of an 8192-point FFT (3005.9 Hz): bin-exact, and its
+	// period is not a whole number of samples, so aliases land between the harmonics.
+	auto vco1Spectrum = [](int model, float shape, int os) {
+		VoiceParams P;
+		P.vco1Model = model;
+		P.vco1Shape = shape;
+		P.vco1Freq = std::log2((513.f * 48000.f / 8192.f) / kC4);
+		P.oversample = os;
+		Voice v;
+		v.sampleRate = SR;
+		std::vector<float> x;
+		for (int i = 0; i < 8192 + 2048; i++) {
+			const float y = v.process(P, {}).vco1;
+			if (i >= 2048) x.push_back(y);
+		}
+		return inharmonicDb(x, 513);
+	};
+	{
+		const double f1 = vco1Spectrum(Osc::Wavefold, 4.f, 1), f2 = vco1Spectrum(Osc::Wavefold, 4.f, 2),
+		             f4 = vco1Spectrum(Osc::Wavefold, 4.f, 4);
+		std::printf("     wavefold max at 3 kHz, energy off the harmonics: 1x %.1f dB, 2x %.1f dB, 4x %.1f dB\n", f1, f2, f4);
+		check(f4 < f1 - 20, "4x cuts wavefold aliasing by > 20 dB", f1, f4);
+		check(f2 < f1 - 10, "2x cuts wavefold aliasing by > 10 dB", f1, f2);
+		const double s1 = vco1Spectrum(Osc::Classic, 2.f, 1), s4 = vco1Spectrum(Osc::Classic, 2.f, 4);
+		std::printf("     saw at 3 kHz: 1x %.1f dB, 4x %.1f dB\n", s1, s4);
+		check(s4 < s1 - 10, "4x cuts saw aliasing by > 10 dB", s1, s4);
+	}
+	{  // Oversampling does not change the pitch or the level.
+		VoiceParams P;
+		P.vco1Freq = 0.f;
+		VoiceParams P4 = P;
+		P4.oversample = 4;
+		auto a = render(P, {}, 9600, {}), b = render(P4, {}, 9600, {});
+		const double fa = freqOf(a, &VoiceOut::vco1, 960), fb = freqOf(b, &VoiceOut::vco1, 960);
+		double pa = 0, pb = 0;
+		for (int i = 960; i < 9600; i++) {
+			pa = std::fmax(pa, std::fabs(a[i].vco1));
+			pb = std::fmax(pb, std::fabs(b[i].vco1));
+		}
+		check(std::fabs(fb - fa) < 0.05 && std::fabs(pb / pa - 1.0) < 0.02, "4x: same pitch and level as 1x", fb - fa, pb / pa);
+	}
+}
+
 static void sequencer() {
 	std::printf("-- sequencer\n");
 	Sequencer s;
@@ -472,11 +589,25 @@ static void benchmark() {
 	std::printf("     one voice + sequencer: %.1f ns/sample = %.2f %% of one core at 48 kHz\n", nsPerSample,
 	            nsPerSample * 48000 / 1e9 * 100);
 	check(nsPerSample < 400, "one voice under 2 % of a core at 48 kHz", nsPerSample, 400);
+	for (int os : {2, 4}) {
+		P.oversample = os;
+		Voice w;
+		w.sampleRate = SR;
+		auto t1 = std::chrono::steady_clock::now();
+		for (int i = 0; i < n; i++) {
+			VoiceIn in;
+			in.trigger = i % 6000 == 0;
+			sink = sink + w.process(P, in).vca;
+		}
+		const double ns = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count() / n * 1e9;
+		std::printf("     one voice, %dx oversampled: %.1f ns/sample = %.2f %% of one core\n", os, ns, ns * 48000 / 1e9 * 100);
+	}
 }
 
 int main() {
 	checklist();
 	oscillator();
+	oversampling();
 	sequencer();
 	benchmark();
 	std::printf("\n%d/%d checks passed\n", checks - failures, checks);
