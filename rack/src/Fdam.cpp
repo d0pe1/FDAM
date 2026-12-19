@@ -49,6 +49,18 @@ struct ShapeQuantity : ParamQuantity {
 		return string::f("%s > %s %.0f %%", names[i], names[i + 1], f * 100.f);
 	}
 };
+// A step's lock: "off" below 0, else a share of the target knob's range.
+struct LockQuantity : ParamQuantity {
+	const int* target = nullptr;
+	std::string getDisplayValueString() override {
+		const float v = getValue();
+		if (v < 0.f) return "off (the panel knob plays)";
+		std::string name = "target";
+		if (target && module && *target >= 0 && *target < (int)module->paramQuantities.size())
+			name = module->paramQuantities[*target]->getLabel();
+		return string::f("%s at %.0f %%", name.c_str(), v * 100.f);
+	}
+};
 constexpr float kTempoDefault = 0.35266f;  // 8 Hz = 16ths at 120 BPM
 }
 
@@ -91,6 +103,8 @@ struct Fdam : Module {
 		ENUMS(STEP_PROB_PARAM, fdam::kSteps),
 		ENUMS(STEP_RATCHET_PARAM, fdam::kSteps),
 		PAGE_PARAM,
+		ENUMS(LOCK_PARAM, 4 * fdam::kSteps),  // lane-major: LOCK_PARAM + lane * 16 + step
+		PAGE_BUTTON_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -133,6 +147,14 @@ struct Fdam : Module {
 	fdam::Sequencer seq;
 	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
 	int oversample = 2;  // 1, 2 or 4 (right-click menu); 2x already removes audible-band aliasing
+
+	// Parameter locks: 4 lanes, each aimed at one synth knob (right-click menu).
+	// A step's lock knob below 0 is "off"; 0..1 replaces the target's whole
+	// range while that step is the current one.
+	static constexpr int kLanes = 4;
+	int lockTarget[kLanes] = {CUTOFF_PARAM, VCO2_WAVE_PARAM, VCA_DECAY_PARAM, FM_PARAM};
+	dsp::SchmittTrigger pageTrig;
+	float lockAt(int lane, int step) { return params[LOCK_PARAM + lane * fdam::kSteps + step].getValue(); }
 
 	// User wavetables for the Wavetable model. The audio thread reads tablePtr;
 	// the UI thread owns the banks and keeps the one it replaced until the next
@@ -214,7 +236,16 @@ struct Fdam : Module {
 		configSwitch(DIRECTION_PARAM, 0.f, 3.f, 0.f, "Direction", {"Forward", "Backward", "Pendulum", "Random"});
 		configSwitch(ADDRESS_MODE_PARAM, 0.f, 3.f, 0.f, "Address mode",
 		             {"Clocked", "Direct (CV picks the step)", "Offset (counter + CV)", "Interpolated (CV blends steps)"});
-		configSwitch(PAGE_PARAM, 0.f, 1.f, 0.f, "Step knobs show", {"Pitch / velocity", "Probability / ratchets"});
+		configSwitch(PAGE_PARAM, 0.f, 3.f, 0.f, "Step knobs show",
+		             {"Pitch / velocity", "Probability / ratchets", "Locks A / B", "Locks C / D"});
+		configButton(PAGE_BUTTON_PARAM, "Page: cycle the step knobs");
+		for (int lane = 0; lane < kLanes; lane++)
+			for (int i = 0; i < fdam::kSteps; i++) {
+				LockQuantity* q = configParam<LockQuantity>(LOCK_PARAM + lane * fdam::kSteps + i, -0.1f, 1.f, -0.1f,
+				                                           string::f("Step %d lock %c", i + 1, 'A' + lane));
+				q->target = &lockTarget[lane];
+				q->randomizeEnabled = false;
+			}
 		for (int i = 0; i < fdam::kSteps; i++) {
 			configParam(STEP_PITCH_PARAM + i, -5.f, 5.f, 0.f, string::f("Step %d pitch", i + 1), " V");
 			configParam(STEP_VELOCITY_PARAM + i, 0.f, 5.f, 4.5f, string::f("Step %d velocity", i + 1), " V");
@@ -259,7 +290,37 @@ struct Fdam : Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override { voice.sampleRate = e.sampleRate; }
 
+	// The knobs a lock lane can aim at, with the short names the panel shows.
+	static const std::vector<std::pair<int, const char*>>& lockTargets() {
+		static const std::vector<std::pair<int, const char*>> t = {
+		    {VCO_DECAY_PARAM, "VCO DEC"}, {VCO1_EG_PARAM, "VCO1 EG"},     {VCO1_FREQ_PARAM, "VCO1 FRQ"},
+		    {VCO1_WAVE_PARAM, "SHAPE 1"}, {FM_PARAM, "1>2 FM"},           {VCO2_EG_PARAM, "VCO2 EG"},
+		    {VCO2_FREQ_PARAM, "VCO2 FRQ"}, {VCO2_WAVE_PARAM, "SHAPE 2"},  {VCO1_LEVEL_PARAM, "VCO1 LVL"},
+		    {NOISE_LEVEL_PARAM, "NOISE"}, {VCO2_LEVEL_PARAM, "VCO2 LVL"}, {CUTOFF_PARAM, "CUTOFF"},
+		    {RESONANCE_PARAM, "RESO"},    {VCF_DECAY_PARAM, "VCF DEC"},   {VCF_EG_PARAM, "VCF EG"},
+		    {NOISE_VCF_PARAM, "NZ>VCF"},  {VCA_DECAY_PARAM, "VCA DEC"},   {VOLUME_PARAM, "VOLUME"},
+		    {PITCH_CURVE_PARAM, "CURVE"}, {PARALLEL_PARAM, "PARALLEL"}};
+		return t;
+	}
+	static bool isLockTarget(int id) {
+		for (auto& t : lockTargets())
+			if (t.first == id) return true;
+		return false;
+	}
+	static const char* lockShort(int id) {
+		for (auto& t : lockTargets())
+			if (t.first == id) return t.second;
+		return "?";
+	}
+	void clearLocks() {
+		for (int k = 0; k < kLanes * fdam::kSteps; k++) params[LOCK_PARAM + k].setValue(-0.1f);
+	}
+
 	void onReset() override {
+		lockTarget[0] = CUTOFF_PARAM;
+		lockTarget[1] = VCO2_WAVE_PARAM;
+		lockTarget[2] = VCA_DECAY_PARAM;
+		lockTarget[3] = FM_PARAM;
 		vcoModel[0] = vcoModel[1] = fdam::Osc::Classic;
 		oversample = 2;
 		setTable(0, "");
@@ -271,6 +332,9 @@ struct Fdam : Module {
 		json_object_set_new(root, "vco1Model", json_integer(vcoModel[0]));
 		json_object_set_new(root, "vco2Model", json_integer(vcoModel[1]));
 		json_object_set_new(root, "oversample", json_integer(oversample));
+		json_t* lt = json_array();
+		for (int t : lockTarget) json_array_append_new(lt, json_integer(t));
+		json_object_set_new(root, "lockTargets", lt);
 		// The table's absolute path, and its path below a wavetable folder so the
 		// patch still finds it on a machine where that folder lives elsewhere.
 		for (int v = 0; v < 2; v++) {
@@ -301,6 +365,12 @@ struct Fdam : Module {
 		const int n = (int)kModelNames.size();
 		if (json_t* v = json_object_get(root, "vco1Model")) vcoModel[0] = clamp((int)json_integer_value(v), 0, n - 1);
 		if (json_t* v = json_object_get(root, "vco2Model")) vcoModel[1] = clamp((int)json_integer_value(v), 0, n - 1);
+		if (json_t* lt = json_object_get(root, "lockTargets")) {
+			for (int lane = 0; lane < kLanes && lane < (int)json_array_size(lt); lane++) {
+				const int t = (int)json_integer_value(json_array_get(lt, lane));
+				if (isLockTarget(t)) lockTarget[lane] = t;
+			}
+		}
 		if (json_t* v = json_object_get(root, "oversample")) {
 			const int o = (int)json_integer_value(v);
 			oversample = (o == 1 || o == 4) ? o : 2;
@@ -372,37 +442,54 @@ struct Fdam : Module {
 		playing = so.step;
 		if (so.trigger) trigOut.trigger(1e-3f);
 
+		// PAGE button cycles the four knob pages.
+		if (pageTrig.process(params[PAGE_BUTTON_PARAM].getValue()))
+			params[PAGE_PARAM].setValue(float(((int)params[PAGE_PARAM].getValue() + 1) % 4));
+
+		// Locks of the current step replace their target knobs.
+		float lockVal[kLanes];
+		for (int lane = 0; lane < kLanes; lane++) lockVal[lane] = lockAt(lane, so.step);
+		auto val = [&](int id) {
+			float v = params[id].getValue();
+			for (int lane = 0; lane < kLanes; lane++) {
+				if (lockTarget[lane] != id || lockVal[lane] < 0.f) continue;
+				const ParamQuantity* pq = paramQuantities[id];
+				v = pq->minValue + lockVal[lane] * (pq->maxValue - pq->minValue);
+			}
+			return v;
+		};
+
 		// Voice.
 		fdam::VoiceParams P;
-		P.vcoDecay = params[VCO_DECAY_PARAM].getValue();
-		P.seqPitchMod = (int)params[SEQ_PITCH_PARAM].getValue();
-		P.vco1EgAmt = params[VCO1_EG_PARAM].getValue();
-		P.vco2EgAmt = params[VCO2_EG_PARAM].getValue();
-		P.vco1Freq = params[VCO1_FREQ_PARAM].getValue();
-		P.vco2Freq = params[VCO2_FREQ_PARAM].getValue();
-		P.vco1Shape = params[VCO1_WAVE_PARAM].getValue();
-		P.vco2Shape = params[VCO2_WAVE_PARAM].getValue();
+		P.vcoDecay = val(VCO_DECAY_PARAM);
+		P.seqPitchMod = (int)val(SEQ_PITCH_PARAM);
+		P.vco1EgAmt = val(VCO1_EG_PARAM);
+		P.vco2EgAmt = val(VCO2_EG_PARAM);
+		P.vco1Freq = val(VCO1_FREQ_PARAM);
+		P.vco2Freq = val(VCO2_FREQ_PARAM);
+		P.vco1Shape = val(VCO1_WAVE_PARAM);
+		P.vco2Shape = val(VCO2_WAVE_PARAM);
 		P.vco1Model = vcoModel[0];
 		P.vco2Model = vcoModel[1];
 		P.oversample = oversample;
 		P.vco1Table = tablePtr[0].load(std::memory_order_acquire);
 		P.vco2Table = tablePtr[1].load(std::memory_order_acquire);
-		P.fmAmt = params[FM_PARAM].getValue();
-		P.sync = params[SYNC_PARAM].getValue() > 0.5f;
-		P.vco1Level = params[VCO1_LEVEL_PARAM].getValue();
-		P.noiseLevel = params[NOISE_LEVEL_PARAM].getValue();
-		P.vco2Level = params[VCO2_LEVEL_PARAM].getValue();
-		P.vcfHighpass = params[VCF_MODE_PARAM].getValue() > 0.5f;
-		P.cutoff = params[CUTOFF_PARAM].getValue();
-		P.resonance = params[RESONANCE_PARAM].getValue();
-		P.vcfDecay = params[VCF_DECAY_PARAM].getValue();
-		P.vcfEgAmt = params[VCF_EG_PARAM].getValue();
-		P.noiseVcfMod = params[NOISE_VCF_PARAM].getValue();
-		P.vcaSlowAttack = params[VCA_ATTACK_PARAM].getValue() > 0.5f;
-		P.vcaDecay = params[VCA_DECAY_PARAM].getValue();
-		P.volume = params[VOLUME_PARAM].getValue();
-		P.pitchCurve = params[PITCH_CURVE_PARAM].getValue();
-		P.parallel = params[PARALLEL_PARAM].getValue();
+		P.fmAmt = val(FM_PARAM);
+		P.sync = val(SYNC_PARAM) > 0.5f;
+		P.vco1Level = val(VCO1_LEVEL_PARAM);
+		P.noiseLevel = val(NOISE_LEVEL_PARAM);
+		P.vco2Level = val(VCO2_LEVEL_PARAM);
+		P.vcfHighpass = val(VCF_MODE_PARAM) > 0.5f;
+		P.cutoff = val(CUTOFF_PARAM);
+		P.resonance = val(RESONANCE_PARAM);
+		P.vcfDecay = val(VCF_DECAY_PARAM);
+		P.vcfEgAmt = val(VCF_EG_PARAM);
+		P.noiseVcfMod = val(NOISE_VCF_PARAM);
+		P.vcaSlowAttack = val(VCA_ATTACK_PARAM) > 0.5f;
+		P.vcaDecay = val(VCA_DECAY_PARAM);
+		P.volume = val(VOLUME_PARAM);
+		P.pitchCurve = val(PITCH_CURVE_PARAM);
+		P.parallel = val(PARALLEL_PARAM);
 
 		fdam::VoiceIn in;
 		if (inputs[TRIGGER_INPUT].isConnected())
@@ -444,7 +531,10 @@ struct Fdam : Module {
 				// Red: the playing step; green: gate on (dim outside the length).
 				lights[STEP_LIGHT + 3 * i + 0].setBrightnessSmooth(i == playing ? 1.f : 0.f, t);
 				lights[STEP_LIGHT + 3 * i + 1].setBrightness(seq.steps[i].gate ? (inRange ? 0.5f : 0.08f) : 0.f);
-				lights[STEP_LIGHT + 3 * i + 2].setBrightness(0.f);
+				// Blue: the step carries a lock.
+				bool locked = false;
+				for (int lane = 0; lane < kLanes; lane++) locked = locked || lockAt(lane, i) >= 0.f;
+				lights[STEP_LIGHT + 3 * i + 2].setBrightness(locked ? 0.6f : 0.f);
 			}
 			lights[RUN_LIGHT].setBrightness(running ? 1.f : 0.f);
 		}
@@ -523,20 +613,27 @@ static std::string folderLabel(const std::string& path) {
 
 struct FdamWidget : ModuleWidget {
 	// The step knob pages: A = pitch / velocity, B = probability / ratchets.
-	std::vector<Widget*> pageA, pageB;
+	// The step knob pages: pitch/velocity, probability/ratchets, locks A/B, locks C/D.
+	std::vector<Widget*> pages[4];
 	PanelLabel* rowTop = nullptr;
 	PanelLabel* rowBottom = nullptr;
+	PanelLabel* pageName = nullptr;
 	int shownPage = -1;
 	void showPage(int page) {
-		if (page == shownPage) return;
-		shownPage = page;
-		for (Widget* w : pageA) w->visible = page == 0;
-		for (Widget* w : pageB) w->visible = page == 1;
-		if (rowTop) rowTop->text = page ? "PROB" : "PITCH";
-		if (rowBottom) rowBottom->text = page ? "RATCH" : "VEL";
+		if (page != shownPage) {
+			shownPage = page;
+			for (int p = 0; p < 4; p++)
+				for (Widget* w : pages[p]) w->visible = p == page;
+		}
+		static const char* names[] = {"PITCH/VEL", "PROB/RATCH", "LOCK A/B", "LOCK C/D"};
+		if (pageName) pageName->text = names[page];
+		Fdam* m = getModule<Fdam>();
+		auto lane = [&](int l) { return std::string(1, char('A' + l)) + " " + (m ? Fdam::lockShort(m->lockTarget[l]) : "?"); };
+		if (rowTop) rowTop->text = page == 0 ? "PITCH" : page == 1 ? "PROB" : lane(page == 2 ? 0 : 2);
+		if (rowBottom) rowBottom->text = page == 0 ? "VEL" : page == 1 ? "RATCH" : lane(page == 2 ? 1 : 3);
 	}
 	void step() override {
-		if (module) showPage(module->params[Fdam::PAGE_PARAM].getValue() > 0.5f ? 1 : 0);
+		showPage(module ? clamp((int)module->params[Fdam::PAGE_PARAM].getValue(), 0, 3) : 0);
 		ModuleWidget::step();
 	}
 
@@ -563,6 +660,23 @@ struct FdamWidget : ModuleWidget {
 					sub->addChild(createSubmenuItem(folderLabel(r), "", [=](Menu* s2) { addWavetableDir(s2, m, v, r); }));
 			}));
 		}
+		menu->addChild(createSubmenuItem("Lock lanes", "", [=](Menu* sub) {
+			std::vector<std::string> names;
+			for (auto& t : Fdam::lockTargets()) names.push_back(m->paramQuantities[t.first]->getLabel());
+			for (int lane = 0; lane < Fdam::kLanes; lane++) {
+				sub->addChild(createIndexSubmenuItem(
+				    string::f("Lane %c target", 'A' + lane), names,
+				    [=]() {
+					    const auto& t = Fdam::lockTargets();
+					    for (size_t k = 0; k < t.size(); k++)
+						    if (t[k].first == m->lockTarget[lane]) return (size_t)k;
+					    return (size_t)0;
+				    },
+				    [=](size_t k) { m->lockTarget[lane] = Fdam::lockTargets()[k].first; }));
+			}
+			sub->addChild(new MenuSeparator);
+			sub->addChild(createMenuItem("Clear all locks", "", [=]() { m->clearLocks(); }));
+		}));
 		menu->addChild(createSubmenuItem("Wavetable folders", "", [=](Menu* sub) {
 			for (const std::string& r : fdamSettings().wavetableRoots) {
 				sub->addChild(createSubmenuItem(folderLabel(r), "", [=](Menu* s2) {
@@ -673,9 +787,9 @@ struct FdamWidget : ModuleWidget {
 		small(Fdam::DIRECTION_PARAM, 26.f, 100.f, "DIR");
 		small(Fdam::ADDRESS_MODE_PARAM, 26.f, 113.f, "ADDRESS");
 
-		// PAGE: the step knobs show pitch/velocity or probability/ratchets.
-		addParam(createParamCentered<CKSS>(mm2px(Vec(11.f, 113.f)), module, Fdam::PAGE_PARAM));
-		addLabel(this, Vec(11.f, 106.2f), "PAGE");
+		// PAGE: cycles what the step knobs show; its label names the page.
+		addParam(createParamCentered<VCVButton>(mm2px(Vec(11.f, 113.f)), module, Fdam::PAGE_BUTTON_PARAM));
+		pageName = addLabel(this, Vec(11.f, 106.6f), "PITCH/VEL", 4.4f, nvgRGB(0xff, 0x9a, 0x4a));
 
 		auto sx = [](int i) { return 46.f + 10.1f * i; };
 		const float yN = 61.5f, yP = 70.f, yG = 84.f, yV = 98.f;
@@ -689,10 +803,16 @@ struct FdamWidget : ModuleWidget {
 			ParamWidget* pr = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PROB_PARAM + i);
 			ParamWidget* r = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_RATCHET_PARAM + i);
 			for (ParamWidget* w : {p, v, pr, r}) addParam(w);
-			pageA.push_back(p);
-			pageA.push_back(v);
-			pageB.push_back(pr);
-			pageB.push_back(r);
+			pages[0].push_back(p);
+			pages[0].push_back(v);
+			pages[1].push_back(pr);
+			pages[1].push_back(r);
+			for (int lane = 0; lane < Fdam::kLanes; lane++) {
+				ParamWidget* l = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), lane % 2 ? yV : yP)), module,
+				                                                          Fdam::LOCK_PARAM + lane * fdam::kSteps + i);
+				addParam(l);
+				pages[2 + lane / 2].push_back(l);
+			}
 			addParam(createLightParamCentered<VCVLightBezelLatch<RedGreenBlueLight>>(
 			    mm2px(Vec(sx(i), yG)), module, Fdam::STEP_GATE_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
 		}
