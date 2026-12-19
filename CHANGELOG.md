@@ -1,6 +1,9 @@
 # Changelog
 
-## 2.0.0 (first release)
+## 2.0.0 (2026-12-19, first release)
+
+Rack 2 plugins number their versions 2.x.y, so the first release is 2.0.0.
+
 
 - FDAM: an analog-style percussion voice with a 16-step sequencer.
 - Two oscillators, each with four models: Classic (sine to narrow pulse),
@@ -17,3 +20,7 @@
   gate, probability and ratchets, four parameter-lock lanes.
 - Scopes: each oscillator's waveform and the most recent hit at OUT.
 - Seven factory presets.
+
+Left out on purpose: a stack of two sequencers in one module. One FDAM is one
+voice with one sequence; for two, patch two FDAMs (manual, section 8). At about 2 % of a
+core each, that costs little.

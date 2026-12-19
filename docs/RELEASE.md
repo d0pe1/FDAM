@@ -6,9 +6,12 @@ github.com/VCVRack/library naming the plugin and the commit.
 
 ## Decisions for Nico
 
-- [ ] **Public repository.** The Library builds from public source. FDAM is a
-      local git repo; it needs a public GitHub remote (e.g. d0pe1/FDAM). Push only
-      when Nico says so.
+- [x] **Public repository.** github.com/d0pe1/FDAM, public since 2026-12-19,
+      tag v2.0.0.
+- [ ] **Library submission.** Open an issue on github.com/VCVRack/library titled
+      `FDAM`, giving the source URL and the commit of v2.0.0. The Library team
+      builds every platform from that commit; later versions are announced in
+      the same issue with a new version and commit.
 - [x] **Name and slug.** Decided 2026-12-19: keep FDAM. Moog and DFAM stay out of
       plugin.json (name, description, tags) and preset names; the manual and README name
       the inspiration with a non-affiliation note.
@@ -38,7 +41,8 @@ github.com/VCVRack/library naming the plugin and the commit.
 - [x] **Manual**: `docs/MANUAL.md` (for players), README (technical), CHANGELOG.md.
 - [x] **Package**: `make -C rack dist` builds `FDAM-2.0.0-win-x64.vcvplugin` with
       plugin, manifest, LICENSE, panel and the 7 presets.
-- [ ] **Version**: `2.0.0` for the first release; bump for every Library update.
+- [x] **Version**: `2.0.0` (Rack 2 plugins are numbered 2.x.y); bump for every
+      Library update.
 
 ## The rackbridge side (if released together)
 

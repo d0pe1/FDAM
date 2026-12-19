@@ -119,15 +119,21 @@ rack-mcp's `list_context_menu` / `invoke_context_menu` reach.
 - `docs/DFAM-REFERENCE.md`: the architecture research the voice is built on;
   `docs/RELEASE.md`: what a VCV Library release still needs
 
-## Build and test (MSYS2 MINGW64)
+## Build and test
+
+Most people get FDAM from the VCV Library inside Rack. To build it yourself you
+need the [Rack SDK](https://vcvrack.com/manual/Building) and its toolchain (on
+Windows, MSYS2 MINGW64):
 
 ```
-g++ -std=c++17 -O2 -Wall -Idsp/include tests/test_dsp.cpp -o build/test_dsp.exe -static
-./build/test_dsp.exe
-make -C rack RACK_DIR=/c/temp/GitHub/vcv-lab/vendor/Rack-SDK
+g++ -std=c++17 -O2 -Wall -Wextra -Idsp/include tests/test_dsp.cpp -o build/test_dsp -static
+./build/test_dsp
+make -C rack RACK_DIR=<path to Rack-SDK>          # build
+make -C rack RACK_DIR=<path to Rack-SDK> dist     # .vcvplugin package
+make -C rack RACK_DIR=<path to Rack-SDK> install  # into your Rack user folder
 ```
 
-Do not `make install`: it copies into the production Rack user folder.
+The tests need only a C++17 compiler; the DSP headers have no Rack dependency.
 
 ## License
 
