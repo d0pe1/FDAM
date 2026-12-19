@@ -78,6 +78,14 @@ struct Osc {
 
 	static float tri(float ph) { return 4.f * std::fabs(ph - 0.5f) - 1.f; }
 
+	// One point of the waveform as currently set (model, shape, table), for
+	// drawing. Call it on a copy: it updates the copy's shape caches.
+	float drawAt(float ph) {
+		mix();
+		if (model == Wavetable) wtSetup(1e-4f);  // the fullest mip level
+		return value(ph - std::floor(ph));
+	}
+
   private:
 	float prev = 0.f;  // the delayed sample, already corrected
 	float cur = 0.f;   // corrections for the current sample

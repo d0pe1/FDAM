@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <cmath>
 #include <cstdio>
@@ -584,6 +585,15 @@ static void userTables() {
 	err.clear();
 	auto b5 = WavetableBank::fromWav("build/t_junk.wav", &err);
 	check(!b5 && !err.empty(), "a non-WAV file is refused with a reason");
+	{  // A UTF-8 path with non-ASCII characters (Rack hands over UTF-8).
+		const std::string utf8 = "build/\xC3\xBCmlaut tabl\xC3\xA9 \xE2\x99\xAB.wav";  // ümlaut tablé ♫
+		std::error_code ec;
+		std::filesystem::copy_file(std::filesystem::u8path("build/t_serum.wav"), std::filesystem::u8path(utf8),
+		                           std::filesystem::copy_options::overwrite_existing, ec);
+		auto bu = WavetableBank::fromWav(utf8, &err);
+		check(!ec && bu && bu->frames() == 4, "a table at a non-ASCII UTF-8 path loads");
+		std::filesystem::remove(std::filesystem::u8path(utf8), ec);
+	}
 	// The cache hands out one bank per path.
 	auto c1 = loadWavetable("build/t_serum.wav"), c2 = loadWavetable("build/t_serum.wav");
 	check(c1 && c1 == c2, "same path, same shared bank");
@@ -745,6 +755,64 @@ static void interactionsAndAbuse() {
 	}
 }
 
+static void sampleRates() {
+	std::printf("-- sample rates\n");
+	for (float sr : {44100.f, 96000.f, 192000.f}) {
+		// Pitch: VCO 1 at 0 V is C4 at every rate.
+		Voice v;
+		v.sampleRate = sr;
+		VoiceParams P;
+		P.vco1Freq = 0.f;
+		P.vco1Shape = 0.f;
+		const int n = int(sr * 0.5f);
+		double first = -1, last = -1;
+		int crossings = 0;
+		float prev = 0;
+		for (int i = 0; i < n; i++) {
+			const float y = v.process(P, {}).vco1;
+			if (i > n / 10 && prev < 0 && y >= 0) {
+				const double t = (i - 1) + prev / (prev - y);
+				if (first < 0) first = t;
+				last = t;
+				crossings++;
+			}
+			prev = y;
+		}
+		const double f = (crossings - 1) * sr / (last - first);
+		char w[96];
+		std::snprintf(w, sizeof w, "%.1f kHz: 0 V = C4", sr / 1000.f);
+		check(std::fabs(f - kC4) < 0.5, w, f, kC4);
+		// Everything at once, 4x oversampled: finite, bounded, and what it costs.
+		Voice x;
+		x.sampleRate = sr;
+		VoiceParams Q;
+		Q.oversample = 4;
+		Q.fmAmt = 0.6f;
+		Q.interaction = VoiceParams::PhaseMod;
+		Q.vco2Model = Osc::Wavetable;
+		Q.vco2Shape = 2.f;
+		Q.abuseAmt = 0.7f;
+		Q.abuseAlgo = Abuse::Comb;
+		Q.resonance = 0.8f;
+		Q.noiseLevel = 0.3f;
+		double peak = 0;
+		bool finite = true;
+		const auto t0 = std::chrono::steady_clock::now();
+		const int m = int(sr * 2);
+		for (int i = 0; i < m; i++) {
+			VoiceIn in;
+			in.trigger = i % int(sr / 8) == 0;
+			const float y = x.process(Q, in).vca;
+			finite = finite && std::isfinite(y);
+			peak = std::fmax(peak, std::fabs(y));
+		}
+		const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		std::snprintf(w, sizeof w, "%.1f kHz, 4x, all features: finite, bounded", sr / 1000.f);
+		check(finite && peak <= 5.51, w, peak, 5.5);
+		std::printf("     %.1f kHz, 4x, all features: %.2f %% of one core\n", sr / 1000.f, secs / 2.0 * 100.0);
+	}
+}
+
 static void sequencer() {
 	std::printf("-- sequencer\n");
 	Sequencer s;
@@ -893,6 +961,7 @@ int main() {
 	oversampling();
 	userTables();
 	interactionsAndAbuse();
+	sampleRates();
 	sequencer();
 	benchmark();
 	std::printf("\n%d/%d checks passed\n", checks - failures, checks);

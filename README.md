@@ -10,6 +10,9 @@ percussion synthesizer (see `docs/DFAM-REFERENCE.md`). It is a functional
 design from public documentation, not a circuit clone, and not affiliated
 with or endorsed by Moog Music.
 
+**Using FDAM? Read [the manual](docs/MANUAL.md).** This README is the technical
+overview.
+
 ## The voice
 
 Signal flow, left to right on the panel:
@@ -36,9 +39,14 @@ Signal flow, left to right on the panel:
 - **VCA**: envelope with fast or slow attack (ATK F/S), VCA DECAY, VOLUME.
 
 Velocity scales all three envelopes. **Anti-aliasing** (right-click): the
-oscillators, interactions, mixer, ABUSE and filter run at 2x (default) or 4x
-the sample rate and are decimated; 2x already keeps aliasing far below
-audibility (wavefold at 3 kHz: -91 dB).
+oscillators, interactions, mixer, ABUSE and filter run oversampled and are
+decimated. *Normal* targets 96 kHz inside, *High* 192 kHz; FDAM oversamples
+only as far as the session rate needs (at 48 kHz: 2x and 4x; at 96 kHz Normal
+is 1x). Normal keeps aliasing far below audibility (wavefold at 3 kHz: -91 dB).
+
+**Scopes** below the steps: VCO 1 and VCO 2 draw each oscillator's waveform as
+set (model, SHAPE, wavetable frame); OUT draws the most recent hit over 0.3 s.
+They are UI-only and cost no audio processing.
 
 ## The sequencer
 
@@ -90,7 +98,7 @@ RUN, ADDRESS, SHAPE 1/2, ABUSE. Outputs: OUT, the three envelopes, VCO 1, VCO 2
 
 ## Presets
 
-Six starting points (right-click, *Preset*): DFAM Kick, Tom Solo, Metal Ring,
+Six starting points (right-click, *Preset*): Classic Kick, Tom Solo, Metal Ring,
 Neuro Hit, Comb Zap, Crushed Hats. `tools/make_presets.py` builds them.
 
 ## For agents (rack-mcp)
@@ -103,7 +111,7 @@ rack-mcp's `list_context_menu` / `invoke_context_menu` reach.
 ## Layout of this repository
 
 - `dsp/include/fdam/`: the DSP, header-only, no Rack dependency
-- `tests/test_dsp.cpp`: headless tests (106): the reference checklist,
+- `tests/test_dsp.cpp`: headless tests (113): the reference checklist,
   band-limiting, oversampling, models, wavetables, interactions, ABUSE,
   sequencer, CPU
 - `rack/`: the Rack plugin

@@ -40,7 +40,7 @@ KICK = {"VCO decay": 0.15, "VCO 1 EG amount": 0.6, "VCO 1 frequency": -2.5, "VCO
         "VCA decay": 0.35, "VCO EG curve": -0.7, "Length": 16}
 
 PRESETS = {
-    "DFAM Kick": (dict(KICK, **steps("velocity", GROOVE_VEL)), {}),
+    "Classic Kick": (dict(KICK, **steps("velocity", GROOVE_VEL)), {}),
     "Tom Solo": (dict(KICK, **steps("velocity", GROOVE_VEL), **steps("pitch", TOM_PITCH)), {}),
     "Metal Ring": (dict(KICK, **{"VCO 1 frequency": 0.5, "VCO 2 frequency": 1.3, "VCO 2 shape": 4, "1 -> 2 depth": 0.75,
                                  "VCO 1 EG amount": 0.15, "VCO 2 EG amount": 0.2, "VCO 2 level": 0.8, "VCO 1 level": 0.3,

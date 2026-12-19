@@ -157,7 +157,10 @@ struct Fdam : Module {
 	fdam::Voice voice;
 	fdam::Sequencer seq;
 	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
-	int oversample = 2;  // 1, 2 or 4 (right-click menu); 2x already removes audible-band aliasing
+	// Anti-aliasing (right-click menu): 1 off, 2 normal, 4 high. It names the
+	// internal rate wanted (48 kHz x this); the voice oversamples only as far as
+	// the session's rate needs to reach it (at 96 kHz "normal" runs at 1x).
+	int oversample = 2;
 	int interaction = fdam::VoiceParams::LinearFM;  // VCO1 -> VCO2 mode (right-click menu)
 	int abuseAlgo = fdam::Abuse::Fold;              // right-click menu
 	int abusePost = 0;                              // 0 before the filter, 1 after
@@ -202,6 +205,14 @@ struct Fdam : Module {
 	dsp::PulseGenerator trigOut;
 	float tempoPhase = 0.f;
 	dsp::ClockDivider lightDivider;
+
+	// OUT scope: the most recent hit, from its trigger, as min/max per bucket.
+	// The audio thread fills it, the UI draws it; a torn read only costs a frame.
+	static constexpr int kScopeN = 256;
+	static constexpr float kScopeSeconds = 0.3f;
+	float scopeMin[kScopeN] = {}, scopeMax[kScopeN] = {};
+	int scopeBucket = kScopeN, scopeCount = 0;
+	float scopeCurMin = 0.f, scopeCurMax = 0.f;
 
 	Fdam() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -499,7 +510,12 @@ struct Fdam : Module {
 		P.vco2Shape = val(VCO2_WAVE_PARAM);
 		P.vco1Model = vcoModel[0];
 		P.vco2Model = vcoModel[1];
-		P.oversample = oversample;
+		{
+			const float target = 48000.f * float(oversample) * 0.99f;
+			int os = 1;
+			while (os < 4 && args.sampleRate * float(os) < target) os *= 2;
+			P.oversample = os;
+		}
 		P.vco1Table = tablePtr[0].load(std::memory_order_acquire);
 		P.vco2Table = tablePtr[1].load(std::memory_order_acquire);
 		P.fmAmt = val(FM_PARAM);
@@ -548,6 +564,27 @@ struct Fdam : Module {
 		in.abuseCv = inputs[ABUSE_INPUT].getVoltage();
 		const fdam::VoiceOut o = voice.process(P, in);
 
+		// OUT scope: restart at every hit.
+		if (in.trigger) {
+			scopeBucket = 0;
+			scopeCount = 0;
+			scopeCurMin = 1e9f;
+			scopeCurMax = -1e9f;
+		}
+		if (scopeBucket < kScopeN) {
+			scopeCurMin = std::min(scopeCurMin, o.vca);
+			scopeCurMax = std::max(scopeCurMax, o.vca);
+			const int bucketLen = std::max(1, int(kScopeSeconds * args.sampleRate / kScopeN));
+			if (++scopeCount >= bucketLen) {
+				scopeMin[scopeBucket] = scopeCurMin;
+				scopeMax[scopeBucket] = scopeCurMax;
+				scopeBucket++;
+				scopeCount = 0;
+				scopeCurMin = 1e9f;
+				scopeCurMax = -1e9f;
+			}
+		}
+
 		outputs[VCA_OUTPUT].setVoltage(o.vca);
 		outputs[VCA_EG_OUTPUT].setVoltage(o.vcaEg);
 		outputs[VCF_EG_OUTPUT].setVoltage(o.vcfEg);
@@ -580,6 +617,102 @@ struct Fdam : Module {
 // the lower half, patchbay as IN | IN | OUT columns on the right), in FDAM's
 // own colours and labels. All positions in mm.
 // A label whose text comes from a function, read every frame.
+// A small dark screen with a caption; subclasses draw the trace.
+struct Scope : widget::Widget {
+	Fdam* module = nullptr;
+	const NVGcolor trace = nvgRGB(0xff, 0x9a, 0x4a);
+	void draw(const DrawArgs& args) override {
+		nvgBeginPath(args.vg);
+		nvgRoundedRect(args.vg, 0, 0, box.size.x, box.size.y, 2.f);
+		nvgFillColor(args.vg, nvgRGB(0x0a, 0x0c, 0x0f));
+		nvgFill(args.vg);
+		nvgStrokeColor(args.vg, nvgRGB(0x30, 0x35, 0x3c));
+		nvgStrokeWidth(args.vg, 0.8f);
+		nvgStroke(args.vg);
+		// Centre line.
+		nvgBeginPath(args.vg);
+		nvgMoveTo(args.vg, 3.f, box.size.y / 2);
+		nvgLineTo(args.vg, box.size.x - 3.f, box.size.y / 2);
+		nvgStrokeColor(args.vg, nvgRGB(0x1e, 0x23, 0x29));
+		nvgStroke(args.vg);
+		Widget::draw(args);
+	}
+	void drawLayer(const DrawArgs& args, int layer) override {
+		if (layer != 1) return;
+		nvgScissor(args.vg, 1.f, 1.f, box.size.x - 2.f, box.size.y - 2.f);
+		drawTrace(args);
+		std::shared_ptr<window::Font> font = APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+		if (font) {
+			nvgFontFaceId(args.vg, font->handle);
+			nvgFontSize(args.vg, 8.f);
+			nvgFillColor(args.vg, nvgRGB(0x9a, 0xa0, 0xa8));
+			nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
+			nvgText(args.vg, 4.f, 2.f, caption().c_str(), nullptr);
+		}
+		nvgResetScissor(args.vg);
+	}
+	virtual void drawTrace(const DrawArgs& args) = 0;
+	virtual std::string caption() = 0;
+};
+
+// One cycle of an oscillator's waveform as currently set.
+struct WaveScope : Scope {
+	int which = 0;
+	std::string caption() override {
+		std::string s = which ? "VCO 2" : "VCO 1";
+		if (!module) return s;
+		const int id = which ? Fdam::VCO2_WAVE_PARAM : Fdam::VCO1_WAVE_PARAM;
+		std::string pos = module->paramQuantities[id]->getDisplayValueString();
+		if (module->vcoModel[which] == fdam::Osc::Wavetable && !module->tablePath[which].empty())
+			pos = system::getStem(module->tablePath[which]) + "  " + pos;
+		return s + "  " + pos;
+	}
+	void drawTrace(const DrawArgs& args) override {
+		fdam::Osc o;
+		if (module) {
+			o.model = module->vcoModel[which];
+			o.shape = module->params[which ? Fdam::VCO2_WAVE_PARAM : Fdam::VCO1_WAVE_PARAM].getValue();
+			o.table = module->tablePtr[which].load();
+		}
+		else {
+			o.shape = 0.f;  // the module browser: a sine
+		}
+		const int n = 128;
+		const float x0 = 4.f, x1 = box.size.x - 4.f, yc = box.size.y * 0.56f, amp = box.size.y * 0.36f;
+		nvgBeginPath(args.vg);
+		for (int i = 0; i <= n; i++) {
+			const float ph = float(i) / n;
+			float v = o.drawAt(ph);
+			v = v > 1.2f ? 1.2f : (v < -1.2f ? -1.2f : v);
+			const float x = x0 + (x1 - x0) * ph, y = yc - v * amp;
+			if (i == 0) nvgMoveTo(args.vg, x, y);
+			else nvgLineTo(args.vg, x, y);
+		}
+		nvgStrokeColor(args.vg, trace);
+		nvgStrokeWidth(args.vg, 1.2f);
+		nvgStroke(args.vg);
+	}
+};
+
+// The most recent hit at OUT, from its trigger (min/max per bucket).
+struct OutScope : Scope {
+	std::string caption() override { return "OUT  last hit, 0.3 s"; }
+	void drawTrace(const DrawArgs& args) override {
+		if (!module) return;
+		const int n = Fdam::kScopeN, filled = std::min(module->scopeBucket, n);
+		const float x0 = 4.f, x1 = box.size.x - 4.f, yc = box.size.y * 0.56f, amp = box.size.y * 0.38f / 5.5f;
+		nvgBeginPath(args.vg);
+		for (int i = 0; i < filled; i++) {
+			const float x = x0 + (x1 - x0) * float(i) / n;
+			nvgMoveTo(args.vg, x, yc - module->scopeMax[i] * amp);
+			nvgLineTo(args.vg, x, yc - module->scopeMin[i] * amp + 0.5f);
+		}
+		nvgStrokeColor(args.vg, trace);
+		nvgStrokeWidth(args.vg, 1.f);
+		nvgStroke(args.vg);
+	}
+};
+
 struct DynLabel : PanelLabel {
 	std::function<std::string()> get;
 	void step() override {
@@ -744,7 +877,7 @@ struct FdamWidget : ModuleWidget {
 			}));
 		}));
 		menu->addChild(createIndexSubmenuItem(
-		    "Anti-aliasing (oversampling)", {"Off (1x)", "2x (default)", "4x"},
+		    "Anti-aliasing", {"Off", "Normal: 96 kHz inside (default)", "High: 192 kHz inside"},
 		    [=]() { return m->oversample == 4 ? 2 : m->oversample == 2 ? 1 : 0; },
 		    [=](int i) { m->oversample = i == 2 ? 4 : i == 1 ? 2 : 1; }));
 	}
@@ -888,6 +1021,27 @@ struct FdamWidget : ModuleWidget {
 			    mm2px(Vec(sx(i), yG)), module, Fdam::STEP_GATE_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
 		}
 		showPage(0);
+
+		// Scopes below the steps: VCO 1 | VCO 2 | OUT.
+		{
+			const float y = 104.f, h = 12.6f, w = 49.f;
+			const float xs[3] = {45.f, 98.5f, 152.f};
+			for (int k = 0; k < 3; k++) {
+				Scope* s;
+				if (k < 2) {
+					WaveScope* ws = new WaveScope;
+					ws->which = k;
+					s = ws;
+				}
+				else {
+					s = new OutScope;
+				}
+				s->module = module;
+				s->box.pos = mm2px(Vec(xs[k], y));
+				s->box.size = mm2px(Vec(w, h));
+				addChild(s);
+			}
+		}
 
 		// Patchbay: IN | IN | OUT, nine rows.
 		const float px[3] = {214.f, 226.f, 238.f};

@@ -9,9 +9,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
@@ -23,15 +20,49 @@ struct WavData {
 	std::string error;           // empty on success
 };
 
+// Opens a UTF-8 path (Rack's paths are UTF-8). macOS and Linux take UTF-8 in
+// fopen; Windows needs the UTF-16 form. No std::filesystem: VCV's macOS
+// builds target systems older than the ones that have it.
+inline std::FILE* openUtf8(const std::string& path) {
+#ifdef _WIN32
+	std::wstring w;
+	for (size_t i = 0; i < path.size();) {
+		const unsigned char c = (unsigned char)path[i];
+		uint32_t cp;
+		int n;
+		if (c < 0x80) cp = c, n = 1;
+		else if ((c >> 5) == 0x6) cp = c & 0x1F, n = 2;
+		else if ((c >> 4) == 0xE) cp = c & 0x0F, n = 3;
+		else cp = c & 0x07, n = 4;
+		for (int k = 1; k < n && i + k < path.size(); k++) cp = (cp << 6) | ((unsigned char)path[i + k] & 0x3F);
+		i += size_t(n);
+		if (cp >= 0x10000) {  // a surrogate pair
+			cp -= 0x10000;
+			w += wchar_t(0xD800 + (cp >> 10));
+			w += wchar_t(0xDC00 + (cp & 0x3FF));
+		}
+		else {
+			w += wchar_t(cp);
+		}
+	}
+	return _wfopen(w.c_str(), L"rb");
+#else
+	return std::fopen(path.c_str(), "rb");
+#endif
+}
+
 inline WavData readWav(const std::string& path) {
 	WavData w;
-	// u8path: Rack hands over UTF-8, which plain fopen misreads on Windows.
-	std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
+	std::FILE* f = openUtf8(path);
 	if (!f) {
 		w.error = "cannot open";
 		return w;
 	}
-	const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	std::vector<uint8_t> d;
+	uint8_t buf[65536];
+	size_t n;
+	while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
+	std::fclose(f);
 	auto u16 = [&](size_t i) { return uint32_t(d[i]) | uint32_t(d[i + 1]) << 8; };
 	auto u32 = [&](size_t i) { return u16(i) | u16(i + 2) << 16; };
 	if (d.size() < 12 || std::memcmp(&d[0], "RIFF", 4) || std::memcmp(&d[8], "WAVE", 4)) {

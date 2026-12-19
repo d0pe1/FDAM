@@ -9,33 +9,35 @@ github.com/VCVRack/library naming the plugin and the commit.
 - [ ] **Public repository.** The Library builds from public source. FDAM is a
       local git repo; it needs a public GitHub remote (e.g. d0pe1/FDAM). Push only
       when Nico says so.
-- [ ] **Name and slug.** The slug `FDAM` can never change after the first
-      release. "FDAM" and "...Mother" echo Moog's DFAM ("Drummer From Another
-      Mother"); VCV refuses plugins that trade on others' trademarks. Decide whether
-      to keep the name, and keep Moog out of the panel and the module description
-      either way (the README states the inspiration and the non-affiliation).
-- [ ] **Brand / author fields** in `rack/plugin.json`: brand, author, contact
-      (authorEmail or authorUrl), pluginUrl, sourceUrl, manualUrl (the README).
+- [x] **Name and slug.** Decided 2026-12-19: keep FDAM. Moog and DFAM stay out of
+      plugin.json (name, description, tags) and preset names; the manual and README name
+      the inspiration with a non-affiliation note.
+- [x] **Brand / author fields** filled: brand FDAM, author "Nico (d0pe1)", contact via
+      authorUrl (GitHub profile, no email), plugin/source/manual/changelog URLs on
+      github.com/d0pe1/FDAM (branch `main`). They resolve once the repo is public.
 
 ## Engineering checklist
 
 - [x] GPL-3.0-or-later, LICENSE shipped in the plugin folder
 - [x] Panel text drawn at runtime, no fonts or images of others
 - [x] Factory presets (`rack/presets/FDAM`, from `tools/make_presets.py`)
-- [x] DSP tests headless (106 checks), anti-aliasing measured
-- [x] UTF-8 paths for wavetables (`std::filesystem::u8path`)
-- [ ] **Build on macOS and Linux.** Only Windows (MinGW) is built so far. The
-      code is standard C++17 and the Rack API. Watch `std::filesystem` on macOS
-      (it needs 10.15; if the Library toolchain targets older, read the WAV with
-      Rack's `system::readFile` in the plugin instead), and the Serum folder
-      detection (`HOME/Documents/Xfer/...` on macOS).
-- [ ] **Sample rates.** Tested at 48 kHz. Run the checks at 44.1, 96 and 192 kHz
-      (4x at 192 kHz is 768 kHz internally: check CPU).
+- [x] DSP tests headless (113 checks), anti-aliasing measured, -Wall -Wextra clean
+- [x] UTF-8 paths for wavetables (`_wfopen` on Windows, plain `fopen` elsewhere)
+- [ ] **Build on macOS and Linux.** Only Windows (MinGW) is built here. The plugin
+      code is standard C++17 and the Rack API, warning-free with -Wall -Wextra, and no
+      longer uses `std::filesystem` (macOS targets older than 10.15 lack it; Windows
+      opens UTF-8 paths via `_wfopen`). Serum detection uses `HOME/Documents/Xfer` on
+      macOS. The Library's build is the real check.
+- [x] **Sample rates.** Tested at 44.1, 48, 96 and 192 kHz: exact pitch, finite and
+      bounded with every feature on. Anti-aliasing now targets an internal rate, so
+      192 kHz sessions no longer pay 4x (it cost 15.5 % of a core per voice).
 - [ ] **CPU** under Rack's own meter with several FDAMs (headless: 1.8 % of a
       core per voice at 2x).
 - [ ] **Panel polish**: the layout is functional; a designed SVG (section lines,
       a logo) would help the Library screenshot.
-- [ ] **Manual**: the README serves; set it as manualUrl.
+- [x] **Manual**: `docs/MANUAL.md` (for players), README (technical), CHANGELOG.md.
+- [x] **Package**: `make -C rack dist` builds `FDAM-2.0.0-win-x64.vcvplugin` with
+      plugin, manifest, LICENSE, panel and the 6 presets.
 - [ ] **Version**: `2.0.0` for the first release; bump for every Library update.
 
 ## The rackbridge side (if released together)
