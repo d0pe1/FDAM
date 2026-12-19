@@ -1044,7 +1044,14 @@ static std::vector<float> take(const std::vector<VoiceOut>& a, float VoiceOut::*
 
 static void analogAndFilters() {
 	std::printf("-- analog character and filter models\n");
+#ifdef __MINGW32__
 	check(cleanFingerprint() == 0xa48ae26fcb8fb91bull, "Clean + ladder reproduces the 2.0.0 output bit for bit");
+#else
+	// The hash was recorded with MinGW's libm; glibc and Apple's round tanh/exp
+	// differently in the last bit, so the hash only means something there.
+	std::printf("     (Clean fingerprint: recorded with MinGW, skipped here; hash %016llx)\n",
+	            (unsigned long long)cleanFingerprint());
+#endif
 
 	// Filter models at 96 kHz, small signal, resonance 0: LP / BP / HP shapes.
 	const char* typeName[] = {"ladder", "SVF", "diode"};

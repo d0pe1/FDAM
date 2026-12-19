@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.0.1 (2026-12-19)
+
+No sound changes.
+
+- The plugin builds from the repository root (`make dist`), as the VCV Library
+  build server expects.
+- Checked on Linux (Ubuntu 24.04, gcc 13, Rack 2.6.6 Free): builds without
+  warnings, the DSP tests pass, Rack loads the module. Developed and tested on
+  Windows; macOS is untested so far.
+- The Clean fingerprint test runs only with MinGW, where it was recorded: other
+  C libraries round `tanh` and `exp` differently in the last bit.
+
 ## 2.0.0 (2026-12-19, first release)
 
 Rack 2 plugins number their versions 2.x.y, so the first release is 2.0.0.
