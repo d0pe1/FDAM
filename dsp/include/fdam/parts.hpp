@@ -78,6 +78,94 @@ struct DecayEnv {
 // 4-pole ladder, trapezoidal (TPT) one-poles with the feedback loop solved
 // implicitly; tanh on the loop input for the analog-style drive. LP is the
 // last stage, HP the binomial combination (1 - LP1)^4 of the stage taps.
+// ABUSE: one sound-destruction stage, placed before or after the filter.
+// `amount` 0 leaves the signal untouched for every algorithm; `character`
+// 0..1 is each algorithm's second dimension. Runs at the voice's
+// (oversampled) rate; a 10 Hz DC blocker follows, since folding and
+// rectifying shift the signal's centre.
+struct Abuse {
+	enum Algo { Fold, Rectify, Decimate, Crush, Comb, Slew, kAlgos };
+
+	float process(float x, int algo, float amount, float character, float sampleRate) {
+		const float a = amount < 0.f ? 0.f : (amount > 1.f ? 1.f : amount);
+		const float c = character < 0.f ? 0.f : (character > 1.f ? 1.f : character);
+		float y = x;
+		switch (algo) {
+			case Fold: {  // gain into a sine folder; character biases it (asymmetry)
+				const float bias = c - 0.5f;
+				const float w = std::sin(1.5707963f * (x * (1.f + 7.f * a) + bias)) - std::sin(1.5707963f * bias);
+				y = x + std::fmin(1.f, a * 3.f) * (w - x);
+				break;
+			}
+			case Rectify: {  // full-wave around a movable centre (character)
+				const float b = c - 0.5f;
+				const float w = 2.f * (std::fabs(x + b) - std::fabs(b));
+				y = x + std::fmin(1.f, a * 3.f) * (w - x);
+				break;
+			}
+			case Decimate: {  // sample-and-hold down to rate / 512; character adds jitter
+				hold += std::exp2(-9.f * a) * (1.f + c * (noise() * 0.9f));
+				if (hold >= 1.f) {
+					hold -= std::floor(hold);
+					held = x;
+				}
+				y = held;
+				break;
+			}
+			case Crush: {  // 16 -> 2 bits; character offsets the grid (odd/even balance)
+				const float q = std::exp2(15.f - 14.f * a);
+				y = (std::round(x * q + (c - 0.5f)) - (c - 0.5f)) / q;
+				break;
+			}
+			case Comb: {  // short feedback delay, 0.3..20 ms (character), saturating loop
+				const float ms = 0.3f + c * c * 19.7f;
+				float d = ms * 0.001f * sampleRate;
+				if (d > float(kBuf - 2)) d = float(kBuf - 2);
+				float rp = float(wpos) - d;
+				if (rp < 0.f) rp += float(kBuf);
+				const int i0 = int(rp);
+				const float fr = rp - float(i0);
+				const float r = buf[i0 % kBuf] + (buf[(i0 + 1) % kBuf] - buf[i0 % kBuf]) * fr;
+				y = x + 0.97f * a * std::tanh(r);
+				buf[wpos] = y;
+				wpos = (wpos + 1) % kBuf;
+				break;
+			}
+			case Slew: {  // rate limit; character skews rise against fall
+				const float m = 4.f * std::exp2(-14.f * a);
+				const float up = m * (0.2f + 1.6f * c), down = m * (1.8f - 1.6f * c);
+				float dlt = x - slewY;
+				if (dlt > up) dlt = up;
+				if (dlt < -down) dlt = -down;
+				slewY += dlt;
+				y = slewY;
+				break;
+			}
+			default:
+				break;
+		}
+		// DC blocker (10 Hz).
+		const float R = 1.f - 6.2831853f * 10.f / sampleRate;
+		const float out = y - dcX + R * dcY;
+		dcX = y;
+		dcY = out;
+		return out;
+	}
+
+  private:
+	static constexpr int kBuf = 8192;  // 20 ms at 4 x 96 kHz fits
+	float buf[kBuf] = {};
+	int wpos = 0;
+	float hold = 0.f, held = 0.f, slewY = 0.f, dcX = 0.f, dcY = 0.f;
+	uint32_t rng = 0x68e31da4u;
+	float noise() {
+		rng ^= rng << 13;
+		rng ^= rng >> 17;
+		rng ^= rng << 5;
+		return float(int32_t(rng)) * (1.f / 2147483648.f);
+	}
+};
+
 struct Ladder {
 	float s[4] = {0.f, 0.f, 0.f, 0.f};
 	float lp = 0.f, hp = 0.f;

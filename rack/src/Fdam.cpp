@@ -19,6 +19,14 @@ namespace {
 const std::vector<std::string> kModelNames = {"Classic (sine, tri, saw, square, pulse)", "Phase distortion (CZ-style)",
                                               "Wavefold (sine folder)", "Wavetable (8 built-in frames)"};
 const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD", "WAVETABLE"};
+const std::vector<std::string> kInteractionNames = {"Linear FM (DFAM)", "Phase modulation", "Ring modulation",
+                                                    "Crossfold (VCO 1 folds VCO 2)", "Shape modulation (audio rate)",
+                                                    "Feedback FM (VCO 2 on itself)"};
+const char* const kInteractionShort[] = {"LIN FM", "PHASE MOD", "RING", "XFOLD", "SHAPE MOD", "FEEDBACK"};
+const std::vector<std::string> kAbuseNames = {"Wavefold (character: asymmetry)", "Rectify (character: centre)",
+                                              "Decimate (character: jitter)", "Bitcrush (character: grid offset)",
+                                              "Comb, 0.3-20 ms feedback (character: delay)", "Slew (character: rise vs fall)"};
+const char* const kAbuseShort[] = {"FOLD", "RECTIFY", "DECIMATE", "CRUSH", "COMB", "SLEW"};
 
 // SHAPE by name, for the oscillator's current model.
 struct ShapeQuantity : ParamQuantity {
@@ -105,6 +113,8 @@ struct Fdam : Module {
 		PAGE_PARAM,
 		ENUMS(LOCK_PARAM, 4 * fdam::kSteps),  // lane-major: LOCK_PARAM + lane * 16 + step
 		PAGE_BUTTON_PARAM,
+		ABUSE_PARAM,
+		ABUSE_CHAR_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -127,6 +137,7 @@ struct Fdam : Module {
 		ADDRESS_INPUT,
 		VCO1_SHAPE_INPUT,
 		VCO2_SHAPE_INPUT,
+		ABUSE_INPUT,
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -147,6 +158,9 @@ struct Fdam : Module {
 	fdam::Sequencer seq;
 	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
 	int oversample = 2;  // 1, 2 or 4 (right-click menu); 2x already removes audible-band aliasing
+	int interaction = fdam::VoiceParams::LinearFM;  // VCO1 -> VCO2 mode (right-click menu)
+	int abuseAlgo = fdam::Abuse::Fold;              // right-click menu
+	int abusePost = 0;                              // 0 before the filter, 1 after
 
 	// Parameter locks: 4 lanes, each aimed at one synth knob (right-click menu).
 	// A step's lock knob below 0 is "off"; 0..1 replaces the target's whole
@@ -203,7 +217,7 @@ struct Fdam : Module {
 		ShapeQuantity* q1 = configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape");
 		q1->model = &vcoModel[0];
 		q1->table = &tablePtr[0];
-		configParam(FM_PARAM, 0.f, 1.f, 0.f, "1 -> 2 FM amount", " %", 0.f, 100.f);
+		configParam(FM_PARAM, 0.f, 1.f, 0.f, "1 -> 2 depth (the mode is in the right-click menu)", " %", 0.f, 100.f);
 		configSwitch(SYNC_PARAM, 0.f, 1.f, 0.f, "Hard sync", {"Off", "On"});
 		configParam(VCO2_EG_PARAM, -1.f, 1.f, 0.f, "VCO 2 EG amount", " %", 0.f, 100.f);
 		configParam(VCO2_FREQ_PARAM, -5.f, 5.f, 0.f, "VCO 2 frequency", " Hz", 2.f, c4);
@@ -239,6 +253,8 @@ struct Fdam : Module {
 		configSwitch(PAGE_PARAM, 0.f, 3.f, 0.f, "Step knobs show",
 		             {"Pitch / velocity", "Probability / ratchets", "Locks A / B", "Locks C / D"});
 		configButton(PAGE_BUTTON_PARAM, "Page: cycle the step knobs");
+		configParam(ABUSE_PARAM, 0.f, 1.f, 0.f, "ABUSE amount (the algorithm is in the right-click menu)", " %", 0.f, 100.f);
+		configParam(ABUSE_CHAR_PARAM, 0.f, 1.f, 0.5f, "ABUSE character", " %", 0.f, 100.f);
 		for (int lane = 0; lane < kLanes; lane++)
 			for (int i = 0; i < fdam::kSteps; i++) {
 				LockQuantity* q = configParam<LockQuantity>(LOCK_PARAM + lane * fdam::kSteps + i, -0.1f, 1.f, -0.1f,
@@ -276,6 +292,7 @@ struct Fdam : Module {
 		configInput(ADDRESS_INPUT, "Address 0-10 V");
 		configInput(VCO1_SHAPE_INPUT, "VCO 1 shape CV (5 V = the whole range)");
 		configInput(VCO2_SHAPE_INPUT, "VCO 2 shape CV (5 V = the whole range)");
+		configInput(ABUSE_INPUT, "ABUSE amount CV (5 V = the whole range)");
 		configOutput(VCA_OUTPUT, "Audio");
 		configOutput(VCA_EG_OUTPUT, "VCA EG");
 		configOutput(VCF_EG_OUTPUT, "VCF EG");
@@ -299,7 +316,8 @@ struct Fdam : Module {
 		    {NOISE_LEVEL_PARAM, "NOISE"}, {VCO2_LEVEL_PARAM, "VCO2 LVL"}, {CUTOFF_PARAM, "CUTOFF"},
 		    {RESONANCE_PARAM, "RESO"},    {VCF_DECAY_PARAM, "VCF DEC"},   {VCF_EG_PARAM, "VCF EG"},
 		    {NOISE_VCF_PARAM, "NZ>VCF"},  {VCA_DECAY_PARAM, "VCA DEC"},   {VOLUME_PARAM, "VOLUME"},
-		    {PITCH_CURVE_PARAM, "CURVE"}, {PARALLEL_PARAM, "PARALLEL"}};
+		    {PITCH_CURVE_PARAM, "CURVE"}, {PARALLEL_PARAM, "PARALLEL"}, {ABUSE_PARAM, "ABUSE"},
+		    {ABUSE_CHAR_PARAM, "CHAR"}};
 		return t;
 	}
 	static bool isLockTarget(int id) {
@@ -323,6 +341,9 @@ struct Fdam : Module {
 		lockTarget[3] = FM_PARAM;
 		vcoModel[0] = vcoModel[1] = fdam::Osc::Classic;
 		oversample = 2;
+		interaction = fdam::VoiceParams::LinearFM;
+		abuseAlgo = fdam::Abuse::Fold;
+		abusePost = 0;
 		setTable(0, "");
 		setTable(1, "");
 	}
@@ -332,6 +353,9 @@ struct Fdam : Module {
 		json_object_set_new(root, "vco1Model", json_integer(vcoModel[0]));
 		json_object_set_new(root, "vco2Model", json_integer(vcoModel[1]));
 		json_object_set_new(root, "oversample", json_integer(oversample));
+		json_object_set_new(root, "interaction", json_integer(interaction));
+		json_object_set_new(root, "abuseAlgo", json_integer(abuseAlgo));
+		json_object_set_new(root, "abusePost", json_integer(abusePost));
 		json_t* lt = json_array();
 		for (int t : lockTarget) json_array_append_new(lt, json_integer(t));
 		json_object_set_new(root, "lockTargets", lt);
@@ -365,6 +389,10 @@ struct Fdam : Module {
 		const int n = (int)kModelNames.size();
 		if (json_t* v = json_object_get(root, "vco1Model")) vcoModel[0] = clamp((int)json_integer_value(v), 0, n - 1);
 		if (json_t* v = json_object_get(root, "vco2Model")) vcoModel[1] = clamp((int)json_integer_value(v), 0, n - 1);
+		if (json_t* v = json_object_get(root, "interaction"))
+			interaction = clamp((int)json_integer_value(v), 0, fdam::VoiceParams::kInteractions - 1);
+		if (json_t* v = json_object_get(root, "abuseAlgo")) abuseAlgo = clamp((int)json_integer_value(v), 0, fdam::Abuse::kAlgos - 1);
+		if (json_t* v = json_object_get(root, "abusePost")) abusePost = json_integer_value(v) ? 1 : 0;
 		if (json_t* lt = json_object_get(root, "lockTargets")) {
 			for (int lane = 0; lane < kLanes && lane < (int)json_array_size(lt); lane++) {
 				const int t = (int)json_integer_value(json_array_get(lt, lane));
@@ -490,6 +518,11 @@ struct Fdam : Module {
 		P.volume = val(VOLUME_PARAM);
 		P.pitchCurve = val(PITCH_CURVE_PARAM);
 		P.parallel = val(PARALLEL_PARAM);
+		P.interaction = interaction;
+		P.abuseAlgo = abuseAlgo;
+		P.abuseAmt = val(ABUSE_PARAM);
+		P.abuseChar = val(ABUSE_CHAR_PARAM);
+		P.abusePost = abusePost != 0;
 
 		fdam::VoiceIn in;
 		if (inputs[TRIGGER_INPUT].isConnected())
@@ -512,6 +545,7 @@ struct Fdam : Module {
 		in.vcfMod = inputs[VCF_MOD_INPUT].getVoltage();
 		in.vco1ShapeCv = inputs[VCO1_SHAPE_INPUT].getVoltage();
 		in.vco2ShapeCv = inputs[VCO2_SHAPE_INPUT].getVoltage();
+		in.abuseCv = inputs[ABUSE_INPUT].getVoltage();
 		const fdam::VoiceOut o = voice.process(P, in);
 
 		outputs[VCA_OUTPUT].setVoltage(o.vca);
@@ -545,6 +579,15 @@ struct Fdam : Module {
 // right, decays under their sections, mixer as a narrow strip, sequencer in
 // the lower half, patchbay as IN | IN | OUT columns on the right), in FDAM's
 // own colours and labels. All positions in mm.
+// A label whose text comes from a function, read every frame.
+struct DynLabel : PanelLabel {
+	std::function<std::string()> get;
+	void step() override {
+		if (get) text = get();
+		PanelLabel::step();
+	}
+};
+
 // The model an oscillator runs, under its SHAPE knob.
 struct ModelLabel : PanelLabel {
 	Fdam* module = nullptr;
@@ -660,6 +703,9 @@ struct FdamWidget : ModuleWidget {
 					sub->addChild(createSubmenuItem(folderLabel(r), "", [=](Menu* s2) { addWavetableDir(s2, m, v, r); }));
 			}));
 		}
+		menu->addChild(createIndexPtrSubmenuItem("1 > 2 interaction", kInteractionNames, &m->interaction));
+		menu->addChild(createIndexPtrSubmenuItem("ABUSE algorithm", kAbuseNames, &m->abuseAlgo));
+		menu->addChild(createIndexPtrSubmenuItem("ABUSE position", {"Before the filter", "After the filter"}, &m->abusePost));
 		menu->addChild(createSubmenuItem("Lock lanes", "", [=](Menu* sub) {
 			std::vector<std::string> names;
 			for (auto& t : Fdam::lockTargets()) names.push_back(m->paramQuantities[t.first]->getLabel());
@@ -731,7 +777,32 @@ struct FdamWidget : ModuleWidget {
 		// Synth: two rows in signal-flow order.
 		const float r1 = 22.f, r2 = 44.f;
 		big(Fdam::VCO_DECAY_PARAM, 12.f, r1, "VCO DECAY");
-		big(Fdam::FM_PARAM, 12.f, r2, "1>2 FM");
+		big(Fdam::FM_PARAM, 12.f, r2, "1>2 MOD");
+		{
+			DynLabel* l = new DynLabel;
+			l->get = [=]() { return std::string(kInteractionShort[module ? module->interaction : 0]); };
+			l->fontSize = 4.2f;
+			l->color = nvgRGB(0xff, 0x9a, 0x4a);
+			l->box.size = mm2px(Vec(18.f, 3.f));
+			l->box.pos = mm2px(Vec(12.f, r2 + 6.6f)).minus(l->box.size.div(2));
+			addChild(l);
+		}
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(120.f, 33.5f)), module, Fdam::ABUSE_CHAR_PARAM));
+		addLabel(this, Vec(120.f, 29.2f), "CHAR", 4.6f);
+		addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(120.f, r2)), module, Fdam::ABUSE_PARAM));
+		addLabel(this, Vec(120.f, r2 - 5.6f), "ABUSE", 5.2f);
+		{
+			DynLabel* l = new DynLabel;
+			l->get = [=]() {
+				if (!module) return std::string("FOLD PRE");
+				return std::string(kAbuseShort[module->abuseAlgo]) + (module->abusePost ? " POST" : " PRE");
+			};
+			l->fontSize = 4.2f;
+			l->color = nvgRGB(0xff, 0x9a, 0x4a);
+			l->box.size = mm2px(Vec(18.f, 3.f));
+			l->box.pos = mm2px(Vec(120.f, r2 + 5.6f)).minus(l->box.size.div(2));
+			addChild(l);
+		}
 		addParam(createParamCentered<CKSSThree>(mm2px(Vec(27.f, r1)), module, Fdam::SEQ_PITCH_PARAM));
 		addLabel(this, Vec(27.f, r1 - 7.8f), "SEQ PITCH");
 		addLabel(this, Vec(27.f, r1 + 6.6f), "1&2/OFF/2", 4.2f, dim);
@@ -821,10 +892,10 @@ struct FdamWidget : ModuleWidget {
 		// Patchbay: IN | IN | OUT, nine rows.
 		const float px[3] = {214.f, 226.f, 238.f};
 		auto py = [](int r) { return 19.f + 11.4f * r; };
-		const int inCol[Fdam::INPUTS_LEN] = {0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1};
-		const int inRow[Fdam::INPUTS_LEN] = {0, 1, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 6, 7, 8, 9};
+		const int inCol[Fdam::INPUTS_LEN] = {0, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0};
+		const int inRow[Fdam::INPUTS_LEN] = {0, 1, 0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 6, 7, 8, 9, 9};
 		const char* inNames[] = {"TRIG",   "VEL",  "VCA CV", "VCA DEC", "EXT IN", "VCF DEC", "NOISE",  "VCO DEC", "VCF MOD",
-		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS", "SHAPE 1", "SHAPE 2"};
+		                         "VCO1 CV", "FM",  "VCO2 CV", "TEMPO",  "CLOCK",  "RESET",   "RUN",    "ADDRESS", "SHAPE 1", "SHAPE 2", "ABUSE"};
 		for (int i = 0; i < Fdam::INPUTS_LEN; i++) {
 			const Vec p(px[inCol[i]], py(inRow[i]));
 			addInput(createInputCentered<PJ301MPort>(mm2px(p), module, i));

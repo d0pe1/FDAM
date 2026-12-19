@@ -661,6 +661,90 @@ static void oversampling() {
 	}
 }
 
+static void interactionsAndAbuse() {
+	std::printf("-- interactions and ABUSE\n");
+	const char* modeNames[] = {"linear FM", "phase mod", "ring mod", "crossfold", "shape mod", "feedback FM"};
+	for (int mode = 0; mode < VoiceParams::kInteractions; mode++) {
+		VoiceParams P = quiet();
+		P.interaction = mode;
+		P.vco2Shape = 1.f;
+		auto base = render(P, {}, 9600, {});
+		P.fmAmt = 0.f;
+		auto zero = render(P, {}, 9600, {});
+		P.fmAmt = 1.f;
+		auto full = render(P, {}, 9600, {});
+		double peak = 0;
+		bool finite = true;
+		for (auto& o : full) {
+			finite = finite && std::isfinite(o.vco2);
+			peak = std::fmax(peak, std::fabs(o.vco2));
+		}
+		char w[96];
+		std::snprintf(w, sizeof w, "%s: depth 0 = no modulation; full depth changes VCO2, finite, bounded", modeNames[mode]);
+		check(maxDiff(base, zero, &VoiceOut::vco2) < 1e-6 && maxDiff(zero, full, &VoiceOut::vco2) > 0.5 && finite && peak < 10.0, w,
+		      maxDiff(zero, full, &VoiceOut::vco2), peak);
+	}
+	{  // Ring mod at full depth is VCO1 x VCO2.
+		VoiceParams P = quiet();
+		P.interaction = VoiceParams::RingMod;
+		auto raw = render(P, {}, 4800, {});
+		P.fmAmt = 1.f;
+		auto ring = render(P, {}, 4800, {});
+		double err = 0;
+		for (int i = 0; i < 4800; i++) err = std::fmax(err, std::fabs(ring[i].vco2 / 5.f - (raw[i].vco1 / 5.f) * (raw[i].vco2 / 5.f)));
+		check(err < 1e-5, "ring mod, full depth: VCO2 out = VCO1 x VCO2", err, 1e-5);
+	}
+	const char* algoNames[] = {"fold", "rectify", "decimate", "crush", "comb", "slew"};
+	{  // ABUSE off is bit-exact; every algorithm at full stays finite, bounded, DC-free.
+		VoiceParams P;
+		P.cutoff = 0.8f;
+		VoiceIn in;
+		in.vcaCv = 6.f;
+		auto clean = render(P, in, 9600, {});
+		P.abuseAlgo = Abuse::Comb;
+		auto off = render(P, in, 9600, {});
+		check(maxDiff(clean, off, &VoiceOut::vca) == 0.0, "ABUSE amount 0: bit-exact bypass");
+		for (int algo = 0; algo < Abuse::kAlgos; algo++)
+			for (bool post : {false, true}) {
+				P.abuseAlgo = algo;
+				P.abuseAmt = 1.f;
+				P.abusePost = post;
+				auto a = render(P, in, 48000, {});
+				double peak = 0, sum = 0, diff = maxDiff(clean, a, &VoiceOut::vca);
+				bool finite = true;
+				for (size_t i = 4800; i < a.size(); i++) {
+					finite = finite && std::isfinite(a[i].vca);
+					peak = std::fmax(peak, std::fabs(a[i].vca));
+					sum += a[i].vca;
+				}
+				const double dc = sum / double(a.size() - 4800);
+				char w[96];
+				std::snprintf(w, sizeof w, "ABUSE %s %s: changes the sound, finite, |peak| <= 5.5, DC < 0.1 V", algoNames[algo],
+				              post ? "post" : "pre");
+				check(finite && diff > 0.05 && peak <= 5.51 && std::fabs(dc) < 0.1, w, diff, dc);
+			}
+	}
+	{  // Comb: 5 ms delay (character sqrt(4.7/19.7)) on noise resonates at 200 Hz.
+		VoiceParams P = quiet();
+		P.noiseLevel = 0.5f;
+		P.cutoff = 1.f;
+		P.abuseAlgo = Abuse::Comb;
+		P.abuseAmt = 1.f;
+		P.abuseChar = std::sqrt((5.f - 0.3f) / 19.7f);
+		VoiceIn in;
+		in.vcaCv = 8.f;
+		auto a = render(P, in, 8192 + 4800, {});
+		std::vector<float> x;
+		for (size_t i = 4800; i < a.size(); i++) x.push_back(a[i].vca);
+		auto p = powerSpectrum(x);
+		const double binHz = 48000.0 / 8192.0;
+		size_t best = 1;
+		for (size_t b = size_t(100 / binHz); b < size_t(400 / binHz); b++)
+			if (p[b] > p[best] || best < size_t(100 / binHz)) best = b;
+		check(std::fabs(best * binHz - 200.0) < 8.0, "comb 5 ms on noise: strongest peak at 200 Hz", best * binHz, 200);
+	}
+}
+
 static void sequencer() {
 	std::printf("-- sequencer\n");
 	Sequencer s;
@@ -808,6 +892,7 @@ int main() {
 	oscillator();
 	oversampling();
 	userTables();
+	interactionsAndAbuse();
 	sequencer();
 	benchmark();
 	std::printf("\n%d/%d checks passed\n", checks - failures, checks);

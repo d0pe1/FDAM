@@ -40,6 +40,13 @@ struct VoiceParams {
 	float pitchCurve = -0.6f;  // VCO EG curve, -1 sharp .. 0 linear .. +1 late drop
 	int oversample = 1;        // 1, 2 or 4: the audio path's rate multiple
 	float parallel = 0.f;      // unfiltered mixer signal added after the filter
+	// How VCO1 acts on VCO2; fmAmt is the depth for every mode.
+	enum Interaction { LinearFM, PhaseMod, RingMod, Crossfold, ShapeMod, FeedbackFM, kInteractions };
+	int interaction = LinearFM;
+	// ABUSE (Abuse::Algo), before the filter or after it; 0 = off.
+	int abuseAlgo = Abuse::Fold;
+	float abuseAmt = 0.f, abuseChar = 0.5f;
+	bool abusePost = false;
 };
 
 // Per-sample inputs, already resolved by the caller: a normalled jack that is
@@ -50,7 +57,8 @@ struct VoiceIn {
 	float stepPitch = 0.f;    // -5..5 V, routed by seqPitchMod [M]
 	float vco1Cv = 0.f, vco2Cv = 0.f;  // 1 V/oct, added [M]
 	float fmAmtCv = 0.f;      // 0..8 V, added to the FM depth [M]
-	float vco1ShapeCv = 0.f, vco2ShapeCv = 0.f;  // FDAM: -5..5 V, 1.25 V per SHAPE mark (5 V spans the range)
+	float vco1ShapeCv = 0.f, vco2ShapeCv = 0.f;
+	float abuseCv = 0.f;  // FDAM: -5..5 V, added to ABUSE (5 V = the whole range)  // FDAM: -5..5 V, 1.25 V per SHAPE mark (5 V spans the range)
 	float vcoDecayCv = 0.f, vcfDecayCv = 0.f, vcaDecayCv = 0.f;  // -5..5 V, added [M]
 	float noiseLevelCv = 0.f;  // 0..8 V, added [M]
 	float vcaCv = 0.f;         // 0..8 V, added to the VCA EG [M]
@@ -72,6 +80,9 @@ struct Voice {
 	Ladder vcf;
 	Noise noise;
 	Decimator decVca, decVco1, decVco2;
+	Abuse abuse;
+	float pmPrev = 0.f, fbPrev = 0.f;  // phase-mod and feedback state
+	float outDcX = 0.f, outDcY = 0.f;  // DC blocker before the VCA while ABUSE is on
 	float sampleRate = 48000.f;
 
 	VoiceOut process(const VoiceParams& P, const VoiceIn& in) {
@@ -121,16 +132,50 @@ struct Voice {
 		gain = gain < 0.f ? 0.f : (gain > 1.5f ? 1.5f : gain);
 		const float cutoffOct = 4.3219f + P.cutoff * 9.9658f + P.vcfEgAmt * 8.f * eVcf;  // log2(20) .. log2(20000) + EG
 		float yVca[4], y1[4], y2[4];
+		const float shape2 = P.vco2Shape + in.vco2ShapeCv * 0.8f;
+		float abuseAmt = P.abuseAmt + in.abuseCv / 5.f;
+		abuseAmt = abuseAmt < 0.f ? 0.f : (abuseAmt > 1.f ? 1.f : abuseAmt);
+		const bool abuseOn = abuseAmt > 0.f;  // off is bit-exact: not even the DC blocker runs
 		for (int k = 0; k < os; k++) {
 			const float s1 = osc1.process(f1 * dto);
-			const float f2 = f2exp + fm * fm * 8000.f * s1;
-			const float s2 = osc2.process(f2 * dto, (P.sync && osc1.wrapped) ? osc1.wrapAt : -1.f);
+			// VCO1 -> VCO2 interaction, depth fm^2 [M linear FM; I the others].
+			const float depth = fm * fm;
+			float inc2 = f2exp * dto;
+			osc2.shape = shape2;
+			switch (P.interaction) {
+				case VoiceParams::LinearFM:
+					inc2 = (f2exp + depth * 8000.f * s1) * dto;
+					break;
+				case VoiceParams::PhaseMod: {  // phase offset up to +-2 cycles, as a phase step
+					const float pm = depth * 2.f * s1;
+					inc2 += pm - pmPrev;
+					pmPrev = pm;
+					break;
+				}
+				case VoiceParams::FeedbackFM: {  // VCO2's own last sample as its phase offset
+					const float pm = depth * 0.6f * fbPrev;
+					inc2 += pm - pmPrev;
+					pmPrev = pm;
+					break;
+				}
+				case VoiceParams::ShapeMod:
+					osc2.shape = shape2 + depth * 4.f * s1;
+					break;
+				default:
+					break;
+			}
+			float s2 = osc2.process(inc2, (P.sync && osc1.wrapped) ? osc1.wrapAt : -1.f);
+			fbPrev = s2;
+			if (P.interaction == VoiceParams::RingMod) s2 += depth * (s1 * s2 - s2);
+			else if (P.interaction == VoiceParams::Crossfold)
+				s2 += depth * (std::sin(1.5707963f * (s2 + 4.f * depth * s1)) - s2);
 
 			// Mixer: VCO1 + noise/ext + VCO2, saturating when driven [M topology, I curve].
 			const float white = noise.next();
 			const float third = in.extAudioPatched ? in.extAudio / 5.f : white;
 			const float sum = sq(P.vco1Level) * s1 + sq(nl) * third + sq(P.vco2Level) * s2;
-			const float mix = std::tanh(2.f * sum);
+			float mix = std::tanh(2.f * sum);
+			if (abuseOn && !P.abusePost) mix = abuse.process(mix, P.abuseAlgo, abuseAmt, P.abuseChar, srO);
 
 			// Filter: knob + signed VCF EG (up to 8 octaves) + noise/VCF mod (up to 4) [M/I].
 			const float modSrc = in.vcfModPatched ? in.vcfMod / 5.f : white;
@@ -139,6 +184,16 @@ struct Voice {
 			vcf.process(mix + 1e-5f * white, std::exp2(cutoffOct + P.noiseVcfMod * 4.f * modSrc), P.resonance * 4.2f, srO);
 			float filtered = P.vcfHighpass ? vcf.hp : vcf.lp;
 			filtered += P.parallel * mix;
+			if (abuseOn && P.abusePost) filtered = abuse.process(filtered, P.abuseAlgo, abuseAmt, P.abuseChar, srO);
+			if (abuseOn) {
+				// An abused signal is asymmetric; the saturating filter after a "pre"
+				// ABUSE turns that into DC again. Block it before the VCA (10 Hz).
+				const float R = 1.f - 6.2831853f * 10.f / srO;
+				const float y = filtered - outDcX + R * outDcY;
+				outDcX = filtered;
+				outDcY = y;
+				filtered = y;
+			}
 
 			yVca[k] = 5.5f * std::tanh(6.f * P.volume * gain * filtered / 5.5f);  // about +-5 V, soft-limited [I]
 			y1[k] = 5.f * s1;
