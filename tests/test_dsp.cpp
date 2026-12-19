@@ -8,6 +8,8 @@
 #include <fdam/voice.hpp>
 
 #include <chrono>
+#include <cstring>
+#include <string>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -476,6 +478,117 @@ static double inharmonicDb(const std::vector<float>& x, int binF) {
 	return 10 * std::log10(other / (harm + other));
 }
 
+// Writes a WAV: float32 or int16, `channels` (the same signal in each), an
+// optional Serum clm chunk.
+static void writeWav(const std::string& path, const std::vector<float>& x, bool float32, int channels, int clm) {
+	std::vector<uint8_t> d;
+	auto put = [&](const void* p, size_t n) { d.insert(d.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+	auto u32 = [&](uint32_t v) { put(&v, 4); };
+	auto u16 = [&](uint16_t v) { put(&v, 2); };
+	const int bps = float32 ? 4 : 2;
+	put("RIFF", 4);
+	u32(0);
+	put("WAVE", 4);
+	put("fmt ", 4);
+	u32(16);
+	u16(float32 ? 3 : 1);
+	u16(uint16_t(channels));
+	u32(48000);
+	u32(48000u * channels * bps);
+	u16(uint16_t(channels * bps));
+	u16(uint16_t(bps * 8));
+	if (clm) {
+		std::string s = "<!>" + std::to_string(clm) + " 00000000";
+		while (s.size() % 2) s += ' ';
+		put("clm ", 4);
+		u32(uint32_t(s.size()));
+		put(s.data(), s.size());
+	}
+	put("data", 4);
+	u32(uint32_t(x.size() * channels * bps));
+	for (float v : x)
+		for (int c = 0; c < channels; c++) {
+			if (float32) put(&v, 4);
+			else u16(uint16_t(int16_t(std::lround(std::fmax(-1.f, std::fmin(1.f, v)) * 32767.f))));
+		}
+	const uint32_t riff = uint32_t(d.size() - 8);
+	std::memcpy(&d[4], &riff, 4);
+	std::FILE* f = std::fopen(path.c_str(), "wb");
+	std::fwrite(d.data(), 1, d.size(), f);
+	std::fclose(f);
+}
+
+static void userTables() {
+	std::printf("-- user wavetables\n");
+	const double pi2 = 2 * 3.141592653589793;
+	// A Serum-style table: float32, clm 2048, 4 frames (sine, saw, square, sine x 3).
+	std::vector<float> t;
+	for (int f = 0; f < 4; f++)
+		for (int n = 0; n < 2048; n++) {
+			const double ph = double(n) / 2048;
+			float v = f == 0 ? float(std::sin(pi2 * ph)) : f == 1 ? float(1 - 2 * ph) : f == 2 ? (ph < 0.5 ? 0.8f : -0.8f) : float(std::sin(3 * pi2 * ph));
+			t.push_back(v);
+		}
+	writeWav("build/t_serum.wav", t, true, 1, 2048);
+	std::string err;
+	auto b = WavetableBank::fromWav("build/t_serum.wav", &err);
+	check(b && b->frames() == 4, "Serum-style float32 table (clm 2048): 4 frames", b ? b->frames() : -1, 4);
+	if (b) {
+		// Frame 1 is a sine of amplitude 1 against the table's global peak: it
+		// should come back as a sine (shape), whatever the gain.
+		double maxDev = 0, peak = 0;
+		for (int n = 0; n < 2048; n++) peak = std::fmax(peak, std::fabs(b->sample(0, 0, n / 2048.f)));
+		for (int n = 0; n < 2048; n++)
+			maxDev = std::fmax(maxDev, std::fabs(b->sample(0, 0, n / 2048.f) / peak - std::sin(pi2 * n / 2048.0)));
+		check(maxDev < 1e-3, "loaded sine frame is a sine", maxDev, 1e-3);
+		// The saw frame, played at 3 kHz without oversampling: band-limited.
+		Osc o;
+		o.model = Osc::Wavetable;
+		o.table = b.get();
+		o.shape = 4.f * 1.f / 3.f;  // frame 2 of 4
+		std::vector<float> x;
+		for (int i = 0; i < 8192 + 1024; i++) {
+			const float y = o.process((513.f * 48000.f / 8192.f) / SR);
+			if (i >= 1024) x.push_back(y);
+		}
+		const double alias = inharmonicDb(x, 513);
+		check(alias < -60, "loaded saw frame at 3 kHz: alias-free without oversampling", alias, -60);
+	}
+	// 16-bit PCM stereo, no clm, length a multiple of 2048: 2 frames.
+	std::vector<float> t2(t.begin(), t.begin() + 4096);
+	writeWav("build/t_pcm16.wav", t2, false, 2, 0);
+	auto b2 = WavetableBank::fromWav("build/t_pcm16.wav", &err);
+	check(b2 && b2->frames() == 2, "16-bit stereo table without clm: 2 frames", b2 ? b2->frames() : -1, 2);
+	// A single cycle of 337 samples (a C2-ish single-cycle file): 1 frame, still a sine.
+	std::vector<float> t3(337);
+	for (int n = 0; n < 337; n++) t3[n] = float(std::sin(pi2 * n / 337.0));
+	writeWav("build/t_single.wav", t3, false, 1, 0);
+	auto b3 = WavetableBank::fromWav("build/t_single.wav", &err);
+	double dev = 1;
+	if (b3) {
+		double peak = 0;
+		dev = 0;
+		for (int n = 0; n < 2048; n++) peak = std::fmax(peak, std::fabs(b3->sample(0, 0, n / 2048.f)));
+		for (int n = 0; n < 2048; n++) dev = std::fmax(dev, std::fabs(b3->sample(0, 0, n / 2048.f) / peak - std::sin(pi2 * n / 2048.0)));
+	}
+	check(b3 && b3->frames() == 1 && dev < 0.01, "337-sample single cycle: 1 frame, resampled to a clean sine", b3 ? b3->frames() : -1, dev);
+	// Long tables are thinned to 64 frames; broken files fail cleanly.
+	std::vector<float> t4(2048 * 200);
+	for (size_t n = 0; n < t4.size(); n++) t4[n] = float(std::sin(pi2 * double(n % 2048) / 2048.0));
+	writeWav("build/t_long.wav", t4, true, 1, 2048);
+	auto b4 = WavetableBank::fromWav("build/t_long.wav", &err);
+	check(b4 && b4->frames() == WavetableBank::kMaxFrames, "200-frame table thinned to 64 frames", b4 ? b4->frames() : -1, 64);
+	std::FILE* junk = std::fopen("build/t_junk.wav", "wb");
+	std::fputs("not a wav", junk);
+	std::fclose(junk);
+	err.clear();
+	auto b5 = WavetableBank::fromWav("build/t_junk.wav", &err);
+	check(!b5 && !err.empty(), "a non-WAV file is refused with a reason");
+	// The cache hands out one bank per path.
+	auto c1 = loadWavetable("build/t_serum.wav"), c2 = loadWavetable("build/t_serum.wav");
+	check(c1 && c1 == c2, "same path, same shared bank");
+}
+
 static void oversampling() {
 	std::printf("-- oversampling\n");
 	{  // Decimator: passband flat, stopband deep.
@@ -639,6 +752,7 @@ int main() {
 	checklist();
 	oscillator();
 	oversampling();
+	userTables();
 	sequencer();
 	benchmark();
 	std::printf("\n%d/%d checks passed\n", checks - failures, checks);

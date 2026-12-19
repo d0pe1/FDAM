@@ -41,6 +41,9 @@ struct Osc {
 	float phase = 0.f;  // [0, 1)
 	enum Model { Classic, PhaseDistortion, Wavefold, Wavetable };
 	int model = Classic;
+	// The Wavetable model's table: a user bank, or nullptr for the built-in one.
+	// Whoever sets it keeps the bank alive while the oscillator may read it.
+	const WavetableBank* table = nullptr;
 	float shape = 1.f;  // 0..4, see above
 	// Set by process(): whether the phase wrapped forward this sample, and where.
 	bool wrapped = false;
@@ -107,7 +110,7 @@ struct Osc {
 		if (model == PhaseDistortion) return std::cos(6.2831853f * pdWarp(ph));
 		if (model == Wavefold) return std::sin(foldGain() * 1.5707963f * std::cos(6.2831853f * ph));
 		if (model == Wavetable) {
-			const WavetableBank& b = wavetables();
+			const WavetableBank& b = table ? *table : wavetables();
 			const float a = (1.f - wtLevelMix) * b.sample(wtFrame, wtLevel, ph) + wtLevelMix * b.sample(wtFrame, wtLevel + 1, ph);
 			if (wtFrameMix == 0.f) return a;
 			const float c = (1.f - wtLevelMix) * b.sample(wtFrame + 1, wtLevel, ph) +
@@ -151,10 +154,11 @@ struct Osc {
 	int wtFrame = 0, wtLevel = 0;
 	float wtFrameMix = 0.f, wtLevelMix = 0.f;
 	void wtSetup(float inc) {
-		const float pos = amount() * float(WavetableBank::kFrames - 1);
+		const int nf = (table ? *table : wavetables()).frames();
+		const float pos = amount() * float(nf - 1);
 		wtFrame = int(pos);
-		if (wtFrame >= WavetableBank::kFrames - 1) {
-			wtFrame = WavetableBank::kFrames - 1;
+		if (wtFrame >= nf - 1) {
+			wtFrame = nf - 1;
 			wtFrameMix = 0.f;
 		}
 		else {

@@ -5,6 +5,12 @@
 #include <fdam/sequencer.hpp>
 #include <fdam/voice.hpp>
 
+#include <osdialog.h>
+
+#include <algorithm>
+#include <atomic>
+#include <memory>
+
 #include "plugin.hpp"
 
 namespace {
@@ -17,6 +23,7 @@ const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD", "WAVETAB
 // SHAPE by name, for the oscillator's current model.
 struct ShapeQuantity : ParamQuantity {
 	const int* model = nullptr;
+	const std::atomic<const fdam::WavetableBank*>* table = nullptr;  // the VCO's user table, if any
 	std::string getDisplayValueString() override {
 		static const char* names[] = {"Sine", "Triangle", "Saw", "Square"};
 		const float s = getValue();
@@ -24,12 +31,15 @@ struct ShapeQuantity : ParamQuantity {
 		if (m == fdam::Osc::PhaseDistortion) return string::f("Phase distortion %.0f %%", s * 25.f);
 		if (m == fdam::Osc::Wavefold) return string::f("Fold %.0f %% (gain %.1f)", s * 25.f, 1.f + 7.f * s / 4.f);
 		if (m == fdam::Osc::Wavetable) {
-			const float pos = s / 4.f * float(fdam::WavetableBank::kFrames - 1);
-			const int f = std::min((int)pos, fdam::WavetableBank::kFrames - 1);
+			const fdam::WavetableBank* user = table ? table->load() : nullptr;
+			const fdam::WavetableBank& b = user ? *user : fdam::wavetables();
+			const int nf = b.frames();
+			const float pos = s / 4.f * float(nf - 1);
+			const int f = std::min((int)pos, nf - 1);
 			const float fr = pos - f;
-			if (fr < 0.02f || f == fdam::WavetableBank::kFrames - 1) return fdam::WavetableBank::frameName(f);
-			if (fr > 0.98f) return fdam::WavetableBank::frameName(f + 1);
-			return string::f("%s > %s %.0f %%", fdam::WavetableBank::frameName(f), fdam::WavetableBank::frameName(f + 1), fr * 100.f);
+			if (fr < 0.02f || f == nf - 1) return b.frameName(f);
+			if (fr > 0.98f) return b.frameName(f + 1);
+			return string::f("%s > %s %.0f %%", b.frameName(f).c_str(), b.frameName(f + 1).c_str(), fr * 100.f);
 		}
 		if (s > 3.02f) return string::f("Pulse %.0f %%", 50.f - 40.f * (s - 3.f));
 		const int i = std::min((int)s, 3);
@@ -120,6 +130,33 @@ struct Fdam : Module {
 	fdam::Sequencer seq;
 	int vcoModel[2] = {fdam::Osc::Classic, fdam::Osc::Classic};  // right-click menu; saved with the patch
 	int oversample = 2;  // 1, 2 or 4 (right-click menu); 2x already removes audible-band aliasing
+
+	// User wavetables for the Wavetable model. The audio thread reads tablePtr;
+	// the UI thread owns the banks and keeps the one it replaced until the next
+	// swap, so a sample already reading it never touches freed memory.
+	std::shared_ptr<const fdam::WavetableBank> table[2], retired[2];
+	std::atomic<const fdam::WavetableBank*> tablePtr[2];
+	std::string tablePath[2];   // "" = the built-in table
+	std::string tableError[2];  // why the last load failed, if it did
+
+	// UI thread. "" selects the built-in table.
+	bool setTable(int v, const std::string& path) {
+		std::shared_ptr<const fdam::WavetableBank> b;
+		if (!path.empty()) {
+			std::string err;
+			b = fdam::loadWavetable(path, &err);
+			if (!b) {
+				tableError[v] = err;
+				return false;
+			}
+		}
+		retired[v] = table[v];
+		table[v] = b;
+		tablePtr[v].store(b.get());
+		tablePath[v] = path;
+		tableError[v].clear();
+		return true;
+	}
 	int playing = 0;
 
 	dsp::SchmittTrigger clockTrig, resetTrig, trigInTrig, advanceTrig, triggerTrig;
@@ -136,12 +173,18 @@ struct Fdam : Module {
 		configSwitch(SEQ_PITCH_PARAM, 0.f, 2.f, 0.f, "Seq pitch mod", {"VCO 1 & 2", "Off", "VCO 2"});
 		configParam(VCO1_EG_PARAM, -1.f, 1.f, 0.f, "VCO 1 EG amount", " %", 0.f, 100.f);
 		configParam(VCO1_FREQ_PARAM, -5.f, 5.f, -1.f, "VCO 1 frequency", " Hz", 2.f, c4);
-		configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape")->model = &vcoModel[0];
+		tablePtr[0].store(nullptr);
+		tablePtr[1].store(nullptr);
+		ShapeQuantity* q1 = configParam<ShapeQuantity>(VCO1_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 1 shape");
+		q1->model = &vcoModel[0];
+		q1->table = &tablePtr[0];
 		configParam(FM_PARAM, 0.f, 1.f, 0.f, "1 -> 2 FM amount", " %", 0.f, 100.f);
 		configSwitch(SYNC_PARAM, 0.f, 1.f, 0.f, "Hard sync", {"Off", "On"});
 		configParam(VCO2_EG_PARAM, -1.f, 1.f, 0.f, "VCO 2 EG amount", " %", 0.f, 100.f);
 		configParam(VCO2_FREQ_PARAM, -5.f, 5.f, 0.f, "VCO 2 frequency", " Hz", 2.f, c4);
-		configParam<ShapeQuantity>(VCO2_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 2 shape")->model = &vcoModel[1];
+		ShapeQuantity* q2 = configParam<ShapeQuantity>(VCO2_WAVE_PARAM, 0.f, 4.f, 3.f, "VCO 2 shape");
+		q2->model = &vcoModel[1];
+		q2->table = &tablePtr[1];
 		configParam(PITCH_CURVE_PARAM, -1.f, 1.f, -0.6f, "VCO EG curve (sharp / linear / late drop)", " %", 0.f, 100.f);
 		// Mixer
 		configParam(VCO1_LEVEL_PARAM, 0.f, 1.f, 0.7f, "VCO 1 level", " %", 0.f, 100.f);
@@ -213,6 +256,8 @@ struct Fdam : Module {
 	void onReset() override {
 		vcoModel[0] = vcoModel[1] = fdam::Osc::Classic;
 		oversample = 2;
+		setTable(0, "");
+		setTable(1, "");
 	}
 
 	json_t* dataToJson() override {
@@ -220,7 +265,30 @@ struct Fdam : Module {
 		json_object_set_new(root, "vco1Model", json_integer(vcoModel[0]));
 		json_object_set_new(root, "vco2Model", json_integer(vcoModel[1]));
 		json_object_set_new(root, "oversample", json_integer(oversample));
+		// The table's absolute path, and its path below a wavetable folder so the
+		// patch still finds it on a machine where that folder lives elsewhere.
+		for (int v = 0; v < 2; v++) {
+			if (tablePath[v].empty()) continue;
+			json_object_set_new(root, v ? "vco2Table" : "vco1Table", json_string(tablePath[v].c_str()));
+			const std::string rel = relativeToRoots(tablePath[v]);
+			if (!rel.empty()) json_object_set_new(root, v ? "vco2TableRel" : "vco1TableRel", json_string(rel.c_str()));
+		}
 		return root;
+	}
+
+	// The path of `path` below one of the wavetable folders, or "".
+	static std::string relativeToRoots(const std::string& path) {
+		auto norm = [](std::string s) {
+			for (char& c : s) c = (c == '\\') ? '/' : char(std::tolower((unsigned char)c));
+			return s;
+		};
+		const std::string p = norm(path);
+		for (const std::string& r : fdamSettings().wavetableRoots) {
+			std::string rr = norm(r);
+			if (!rr.empty() && rr.back() != '/') rr += '/';
+			if (p.size() > rr.size() && p.compare(0, rr.size(), rr) == 0) return path.substr(rr.size());
+		}
+		return "";
 	}
 
 	void dataFromJson(json_t* root) override {
@@ -230,6 +298,31 @@ struct Fdam : Module {
 		if (json_t* v = json_object_get(root, "oversample")) {
 			const int o = (int)json_integer_value(v);
 			oversample = (o == 1 || o == 4) ? o : 2;
+		}
+		for (int v = 0; v < 2; v++) {
+			json_t* abs = json_object_get(root, v ? "vco2Table" : "vco1Table");
+			json_t* rel = json_object_get(root, v ? "vco2TableRel" : "vco1TableRel");
+			if (!json_is_string(abs)) {
+				setTable(v, "");
+				continue;
+			}
+			const std::string path = json_string_value(abs);
+			bool ok = system::isFile(path) && setTable(v, path);
+			if (!ok && json_is_string(rel)) {
+				for (const std::string& r : fdamSettings().wavetableRoots) {
+					const std::string cand = r + "/" + json_string_value(rel);
+					if (system::isFile(cand) && setTable(v, cand)) {
+						ok = true;
+						break;
+					}
+				}
+			}
+			if (!ok) {
+				// Keep the path so saving does not lose it; play the built-in table.
+				setTable(v, "");
+				tablePath[v] = path;
+				tableError[v] = "not found: " + path;
+			}
 		}
 	}
 
@@ -284,6 +377,8 @@ struct Fdam : Module {
 		P.vco1Model = vcoModel[0];
 		P.vco2Model = vcoModel[1];
 		P.oversample = oversample;
+		P.vco1Table = tablePtr[0].load(std::memory_order_acquire);
+		P.vco2Table = tablePtr[1].load(std::memory_order_acquire);
 		P.fmAmt = params[FM_PARAM].getValue();
 		P.sync = params[SYNC_PARAM].getValue() > 0.5f;
 		P.vco1Level = params[VCO1_LEVEL_PARAM].getValue();
@@ -357,10 +452,61 @@ struct ModelLabel : PanelLabel {
 	Fdam* module = nullptr;
 	int which = 0;
 	void step() override {
-		text = kModelShort[module ? module->vcoModel[which] : 0];
+		const int m = module ? module->vcoModel[which] : 0;
+		text = kModelShort[m];
+		if (module && m == fdam::Osc::Wavetable && !module->tablePath[which].empty()) {
+			std::string stem = system::getStem(module->tablePath[which]);
+			if (stem.size() > 14) stem = stem.substr(0, 13) + "~";
+			text = module->tablePtr[which].load() ? stem : "MISSING";
+		}
 		PanelLabel::step();
 	}
 };
+
+// One folder of the wavetable browser: subfolders as submenus (read when
+// opened), .wav files as items; more than 32 files are split into pages.
+static void addWavetableDir(Menu* menu, Fdam* m, int v, const std::string& dir) {
+	std::vector<std::string> dirs, files;
+	for (const std::string& e : system::getEntries(dir)) {
+		if (system::isDirectory(e)) dirs.push_back(e);
+		else if (string::lowercase(system::getExtension(e)) == ".wav") files.push_back(e);
+	}
+	auto byName = [](const std::string& a, const std::string& b) {
+		return string::lowercase(system::getFilename(a)) < string::lowercase(system::getFilename(b));
+	};
+	std::sort(dirs.begin(), dirs.end(), byName);
+	std::sort(files.begin(), files.end(), byName);
+	for (const std::string& d : dirs)
+		menu->addChild(createSubmenuItem(system::getFilename(d), "", [=](Menu* sub) { addWavetableDir(sub, m, v, d); }));
+	auto addFile = [=](Menu* to, const std::string& f) {
+		to->addChild(createCheckMenuItem(
+		    system::getStem(f), "", [=]() { return m->tablePath[v] == f; },
+		    [=]() {
+			    if (m->setTable(v, f)) m->vcoModel[v] = fdam::Osc::Wavetable;
+		    }));
+	};
+	const size_t page = 32;
+	if (files.size() <= page) {
+		for (const std::string& f : files) addFile(menu, f);
+	}
+	else {
+		for (size_t i = 0; i < files.size(); i += page) {
+			const size_t end = std::min(files.size(), i + page);
+			std::vector<std::string> chunk(files.begin() + i, files.begin() + end);
+			const std::string title = system::getStem(chunk.front()) + "  ...  " + system::getStem(chunk.back());
+			menu->addChild(createSubmenuItem(title, "", [=](Menu* sub) {
+				for (const std::string& f : chunk) addFile(sub, f);
+			}));
+		}
+	}
+	if (dirs.empty() && files.empty()) menu->addChild(createMenuLabel("(no .wav files)"));
+}
+
+// "Serum 2 Presets/Tables" for a long folder path.
+static std::string folderLabel(const std::string& path) {
+	const std::string parent = system::getFilename(system::getDirectory(path));
+	return (parent.empty() ? "" : parent + "/") + system::getFilename(path);
+}
 
 struct FdamWidget : ModuleWidget {
 	void appendContextMenu(Menu* menu) override {
@@ -369,6 +515,43 @@ struct FdamWidget : ModuleWidget {
 		menu->addChild(new MenuSeparator);
 		menu->addChild(createIndexPtrSubmenuItem("VCO 1 model", kModelNames, &m->vcoModel[0]));
 		menu->addChild(createIndexPtrSubmenuItem("VCO 2 model", kModelNames, &m->vcoModel[1]));
+		for (int v = 0; v < 2; v++) {
+			const std::string current = m->tablePath[v].empty() ? "Built-in" : system::getStem(m->tablePath[v]);
+			menu->addChild(createSubmenuItem(string::f("VCO %d wavetable", v + 1), current, [=](Menu* sub) {
+				sub->addChild(createCheckMenuItem(
+				    "Built-in (8 frames)", "", [=]() { return m->tablePath[v].empty(); },
+				    [=]() {
+					    m->setTable(v, "");
+					    m->vcoModel[v] = fdam::Osc::Wavetable;
+				    }));
+				if (!m->tableError[v].empty()) sub->addChild(createMenuLabel("Last load: " + m->tableError[v]));
+				sub->addChild(new MenuSeparator);
+				const auto& roots = fdamSettings().wavetableRoots;
+				if (roots.empty()) sub->addChild(createMenuLabel("No wavetable folders: add one under Wavetable folders"));
+				for (const std::string& r : roots)
+					sub->addChild(createSubmenuItem(folderLabel(r), "", [=](Menu* s2) { addWavetableDir(s2, m, v, r); }));
+			}));
+		}
+		menu->addChild(createSubmenuItem("Wavetable folders", "", [=](Menu* sub) {
+			for (const std::string& r : fdamSettings().wavetableRoots) {
+				sub->addChild(createSubmenuItem(folderLabel(r), "", [=](Menu* s2) {
+					s2->addChild(createMenuLabel(r));
+					s2->addChild(createMenuItem("Remove from the list", "", [=]() {
+						auto& roots = fdamSettings().wavetableRoots;
+						roots.erase(std::remove(roots.begin(), roots.end(), r), roots.end());
+						fdamSettings().save();
+					}));
+				}));
+			}
+			sub->addChild(createMenuItem("Add folder...", "", [=]() {
+				char* p = osdialog_file(OSDIALOG_OPEN_DIR, nullptr, nullptr, nullptr);
+				if (!p) return;
+				auto& roots = fdamSettings().wavetableRoots;
+				if (std::find(roots.begin(), roots.end(), std::string(p)) == roots.end()) roots.push_back(p);
+				fdamSettings().save();
+				std::free(p);
+			}));
+		}));
 		menu->addChild(createIndexSubmenuItem(
 		    "Anti-aliasing (oversampling)", {"Off (1x)", "2x (default)", "4x"},
 		    [=]() { return m->oversample == 4 ? 2 : m->oversample == 2 ? 1 : 0; },

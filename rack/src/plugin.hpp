@@ -8,6 +8,16 @@ using namespace rack;
 extern Plugin* pluginInstance;
 extern Model* modelFdam;
 
+// Plugin-wide settings, in <Rack user folder>/FDAM.json.
+struct FdamSettings {
+	// Folders the wavetable menus browse. Defaults to the Serum table folders
+	// found on this machine.
+	std::vector<std::string> wavetableRoots;
+	void load();
+	void save() const;
+};
+FdamSettings& fdamSettings();
+
 // Panel text, drawn at runtime (Rack's SVG renderer skips <text>).
 struct PanelLabel : widget::Widget {
 	std::string text;

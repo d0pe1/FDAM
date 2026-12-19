@@ -4,8 +4,46 @@
 
 Plugin* pluginInstance;
 
+FdamSettings& fdamSettings() {
+	static FdamSettings s;
+	return s;
+}
+
+void FdamSettings::load() {
+	const std::string path = asset::user("FDAM.json");
+	json_error_t err;
+	if (json_t* root = json_load_file(path.c_str(), 0, &err)) {
+		if (json_t* roots = json_object_get(root, "wavetableRoots")) {
+			size_t i;
+			json_t* v;
+			json_array_foreach(roots, i, v) if (json_is_string(v)) wavetableRoots.push_back(json_string_value(v));
+		}
+		json_decref(root);
+		return;
+	}
+	// First run: offer the Serum table folders that exist here.
+	std::string docs;
+#if defined ARCH_WIN
+	if (const char* up = std::getenv("USERPROFILE")) docs = std::string(up) + "/Documents";
+#else
+	if (const char* home = std::getenv("HOME")) docs = std::string(home) + "/Documents";
+#endif
+	for (const char* rel : {"/Xfer/Serum 2 Presets/Tables", "/Xfer/Serum Presets/Tables"})
+		if (!docs.empty() && system::isDirectory(docs + rel)) wavetableRoots.push_back(docs + rel);
+}
+
+void FdamSettings::save() const {
+	json_t* root = json_object();
+	json_t* roots = json_array();
+	for (const auto& r : wavetableRoots) json_array_append_new(roots, json_string(r.c_str()));
+	json_object_set_new(root, "wavetableRoots", roots);
+	json_dump_file(root, asset::user("FDAM.json").c_str(), JSON_INDENT(2));
+	json_decref(root);
+}
+
 void init(Plugin* p) {
 	pluginInstance = p;
+	fdamSettings().load();
 	p->addModel(modelFdam);
 }
 

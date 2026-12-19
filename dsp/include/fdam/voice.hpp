@@ -21,7 +21,9 @@ struct VoiceParams {
 	float vco1EgAmt = 0.f, vco2EgAmt = 0.f;  // -1..1, centre = none [M]
 	float vco1Freq = -1.f, vco2Freq = 0.f;   // volts, -5..5 (ten octaves around C4) [M range]
 	float vco1Shape = 1.f, vco2Shape = 1.f;
-	int vco1Model = Osc::Classic, vco2Model = Osc::Classic;  // FDAM: Classic, PhaseDistortion, Wavefold  // 0 sine, 1 tri, 2 saw, 3 square, 4 narrow pulse (FDAM; the DFAM has tri/square)
+	int vco1Model = Osc::Classic, vco2Model = Osc::Classic;
+	const WavetableBank* vco1Table = nullptr;  // user tables for the Wavetable model (nullptr: built-in)
+	const WavetableBank* vco2Table = nullptr;  // FDAM: Classic, PhaseDistortion, Wavefold  // 0 sine, 1 tri, 2 saw, 3 square, 4 narrow pulse (FDAM; the DFAM has tri/square)
 	float fmAmt = 0.f;  // VCO1 -> VCO2 linear FM depth [M]
 	bool sync = false;  // VCO2 reset by VCO1 [M]
 	float vco1Level = 0.7f, noiseLevel = 0.f, vco2Level = 0.7f;
@@ -99,6 +101,8 @@ struct Voice {
 
 		osc1.model = P.vco1Model;
 		osc2.model = P.vco2Model;
+		osc1.table = P.vco1Table;
+		osc2.table = P.vco2Table;
 		osc1.shape = P.vco1Shape + in.vco1ShapeCv * 0.8f;
 		osc2.shape = P.vco2Shape + in.vco2ShapeCv * 0.8f;
 		// The audio path runs at `oversample` x the rate, then is decimated:
