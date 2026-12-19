@@ -98,8 +98,8 @@ RUN, ADDRESS, SHAPE 1/2, ABUSE. Outputs: OUT, the three envelopes, VCO 1, VCO 2
 
 ## Presets
 
-Six starting points (right-click, *Preset*): Classic Kick, Tom Solo, Metal Ring,
-Neuro Hit, Comb Zap, Crushed Hats. `tools/make_presets.py` builds them.
+Seven starting points (right-click, *Preset*): Classic Kick, Tom Solo, Metal Ring,
+Neuro Hit, Comb Zap, Crushed Hats, Techno Perc. `tools/make_presets.py` builds them.
 
 ## For agents (rack-mcp)
 

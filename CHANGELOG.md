@@ -16,4 +16,4 @@
 - Sequencer: 16 steps, length, four directions, four address modes, per-step
   gate, probability and ratchets, four parameter-lock lanes.
 - Scopes: each oscillator's waveform and the most recent hit at OUT.
-- Six factory presets.
+- Seven factory presets.

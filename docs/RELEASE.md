@@ -37,7 +37,7 @@ github.com/VCVRack/library naming the plugin and the commit.
       a logo) would help the Library screenshot.
 - [x] **Manual**: `docs/MANUAL.md` (for players), README (technical), CHANGELOG.md.
 - [x] **Package**: `make -C rack dist` builds `FDAM-2.0.0-win-x64.vcvplugin` with
-      plugin, manifest, LICENSE, panel and the 6 presets.
+      plugin, manifest, LICENSE, panel and the 7 presets.
 - [ ] **Version**: `2.0.0` for the first release; bump for every Library update.
 
 ## The rackbridge side (if released together)

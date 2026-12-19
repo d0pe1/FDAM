@@ -19,7 +19,8 @@ watch the scopes, listen.
 3. It already plays: the sequencer runs on its own clock (the green **RUN**
    light is on), and you hear a hit on every step.
 4. Right-click FDAM, open **Preset**, and try the factory presets: *Classic
-   Kick*, *Tom Solo*, *Metal Ring*, *Neuro Hit*, *Comb Zap*, *Crushed Hats*.
+   Kick*, *Tom Solo*, *Metal Ring*, *Neuro Hit*, *Comb Zap*, *Crushed Hats*,
+   *Techno Perc*.
 5. Turn the big **CUTOFF** knob, then **VCO DECAY** and **VCO1 EG**, and watch
    the **OUT** scope at the bottom change. You are now sound designing.
 
@@ -243,6 +244,11 @@ also be patched: high = running, low = stopped.
 ---
 
 ## 6. Recipes
+
+**Under a kick:** the *Techno Perc* preset is a rolling percussion part for
+around 145 BPM that leaves the quarter notes free for your kick drum: accents on
+the off-beats, quiet ghost notes that only sometimes play, and a roll at the end
+of some bars.
 
 Start from the *Classic Kick* preset, then:
 
