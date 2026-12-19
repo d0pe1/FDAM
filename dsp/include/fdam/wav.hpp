@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -22,16 +25,13 @@ struct WavData {
 
 inline WavData readWav(const std::string& path) {
 	WavData w;
-	std::FILE* f = std::fopen(path.c_str(), "rb");
+	// u8path: Rack hands over UTF-8, which plain fopen misreads on Windows.
+	std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
 	if (!f) {
 		w.error = "cannot open";
 		return w;
 	}
-	std::vector<uint8_t> d;
-	uint8_t buf[65536];
-	size_t n;
-	while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) d.insert(d.end(), buf, buf + n);
-	std::fclose(f);
+	const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 	auto u16 = [&](size_t i) { return uint32_t(d[i]) | uint32_t(d[i + 1]) << 8; };
 	auto u32 = [&](size_t i) { return u16(i) | u16(i + 2) << 16; };
 	if (d.size() < 12 || std::memcmp(&d[0], "RIFF", 4) || std::memcmp(&d[8], "WAVE", 4)) {
