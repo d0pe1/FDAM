@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.2 (2026-12-19)
+
+No sound changes. The brand is now "d0pe.labs", so FDAM sits next to the other
+d0pe.labs plugins in Rack's module browser. Patches are unaffected (the plugin
+and module slugs stay `FDAM`).
+
 ## 2.0.1 (2026-12-19)
 
 No sound changes.

@@ -1,9 +1,9 @@
 {
   "slug": "FDAM",
   "name": "FDAM",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "license": "GPL-3.0-or-later",
-  "brand": "FDAM",
+  "brand": "d0pe.labs",
   "author": "Nico (d0pe1)",
   "authorEmail": "",
   "authorUrl": "https://github.com/d0pe1",
