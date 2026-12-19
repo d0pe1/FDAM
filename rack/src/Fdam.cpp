@@ -19,7 +19,7 @@ namespace {
 const std::vector<std::string> kModelNames = {"Classic (sine, tri, saw, square, pulse)", "Phase distortion (CZ-style)",
                                               "Wavefold (sine folder)", "Wavetable (8 built-in frames)"};
 const char* const kModelShort[] = {"CLASSIC", "PHASE DIST", "WAVEFOLD", "WAVETABLE"};
-const std::vector<std::string> kInteractionNames = {"Linear FM (DFAM)", "Phase modulation", "Ring modulation",
+const std::vector<std::string> kInteractionNames = {"Linear FM (classic)", "Phase modulation", "Ring modulation",
                                                     "Crossfold (VCO 1 folds VCO 2)", "Shape modulation (audio rate)",
                                                     "Feedback FM (VCO 2 on itself)"};
 const char* const kInteractionShort[] = {"LIN FM", "PHASE MOD", "RING", "XFOLD", "SHAPE MOD", "FEEDBACK"};
@@ -27,7 +27,7 @@ const std::vector<std::string> kAbuseNames = {"Wavefold (character: asymmetry)",
                                               "Decimate (character: jitter)", "Bitcrush (character: grid offset)",
                                               "Comb, 0.3-20 ms feedback (character: delay)", "Slew (character: rise vs fall)"};
 const char* const kAbuseShort[] = {"FOLD", "RECTIFY", "DECIMATE", "CRUSH", "COMB", "SLEW"};
-const std::vector<std::string> kFilterNames = {"Ladder 24 dB: thick, the DFAM's kind (default)",
+const std::vector<std::string> kFilterNames = {"Ladder 24 dB: thick, the classic transistor ladder (default)",
                                                "State variable 12 dB: round, open, sings",
                                                "Diode 12 dB: resonance that screams and tears"};
 const char* const kFilterShort[] = {"LADDER", "SVF", "DIODE"};

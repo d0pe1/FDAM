@@ -143,6 +143,12 @@ make -C rack RACK_DIR=<path to Rack-SDK> install  # into your Rack user folder
 
 The tests need only a C++17 compiler; the DSP headers have no Rack dependency.
 
+## Bugs and ideas
+
+[Open an issue](https://github.com/d0pe1/FDAM/issues/new/choose): the bug form asks
+for what is needed to reproduce it. A small patch or preset that shows the problem
+helps most.
+
 ## License
 
 GPL-3.0-or-later.

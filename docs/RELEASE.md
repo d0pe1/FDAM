@@ -7,7 +7,11 @@ github.com/VCVRack/library naming the plugin and the commit.
 ## Decisions for Nico
 
 - [x] **Public repository.** github.com/d0pe1/FDAM, public since 2026-12-19,
-      tag v2.0.0.
+      tag v2.0.0, a GitHub release with the Windows build, issues with bug and
+      idea forms.
+- [x] **Guidelines.** No other company's trademark in the plugin's name, slug,
+      description, tags, presets or menu text; the docs name the inspiration with a
+      non-affiliation note.
 - [ ] **Library submission.** Open an issue on github.com/VCVRack/library titled
       `FDAM`, giving the source URL and the commit of v2.0.0. The Library team
       builds every platform from that commit; later versions are announced in
