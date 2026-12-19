@@ -1,7 +1,7 @@
 {
   "slug": "FDAM",
   "name": "FDAM",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "license": "GPL-3.0-or-later",
   "brand": "FDAM",
   "author": "Nico (d0pe1)",
@@ -16,7 +16,7 @@
     {
       "slug": "FDAM",
       "name": "FDAM",
-      "description": "Analog-style drum voice: two oscillators (four models including wavetables from WAV files), six cross-modulation modes, ladder filter, three envelopes, ABUSE destruction stage, and a 16-step sequencer with probability, ratchets and parameter locks",
+      "description": "Analog-style drum voice: two oscillators (four models including wavetables from WAV files), six cross-modulation modes, multimode filter (ladder, SVF, diode; LP/BP/HP), analog character, three envelopes, ABUSE destruction stage, and a 16-step sequencer with probability, ratchets and parameter locks",
       "tags": [
         "Drum",
         "Synth voice",

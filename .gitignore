@@ -1,8 +1,6 @@
 build/
-rack/build/
-rack/dist/
-rack/dep/
-rack/plugin.dll
-rack/plugin.dylib
-rack/plugin.so
-rack/LICENSE
+dist/
+dep/
+plugin.dll
+plugin.dylib
+plugin.so

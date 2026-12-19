@@ -27,7 +27,7 @@ github.com/VCVRack/library naming the plugin and the commit.
 
 - [x] GPL-3.0-or-later, LICENSE shipped in the plugin folder
 - [x] Panel text drawn at runtime, no fonts or images of others
-- [x] Factory presets (`rack/presets/FDAM`, from `tools/make_presets.py`)
+- [x] Factory presets (`presets/FDAM`, from `tools/make_presets.py`)
 - [x] DSP tests headless (137 checks), anti-aliasing measured, -Wall -Wextra clean
 - [x] UTF-8 paths for wavetables (`_wfopen` on Windows, plain `fopen` elsewhere)
 - [ ] **Build on macOS and Linux.** Only Windows (MinGW) is built here. The plugin
@@ -43,7 +43,7 @@ github.com/VCVRack/library naming the plugin and the commit.
 - [ ] **Panel polish**: the layout is functional; a designed SVG (section lines,
       a logo) would help the Library screenshot.
 - [x] **Manual**: `docs/MANUAL.md` (for players), README (technical), CHANGELOG.md.
-- [x] **Package**: `make -C rack dist` builds `FDAM-2.0.0-win-x64.vcvplugin` with
+- [x] **Package**: `make dist` builds `FDAM-<version>-<platform>.vcvplugin` with
       plugin, manifest, LICENSE, panel and the 7 presets.
 - [x] **Version**: `2.0.0` (Rack 2 plugins are numbered 2.x.y); bump for every
       Library update.

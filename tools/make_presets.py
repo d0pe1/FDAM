@@ -1,4 +1,4 @@
-"""Build FDAM's factory presets (rack/presets/FDAM/*.vcvm).
+"""Build FDAM's factory presets (presets/FDAM/*.vcvm).
 
 Usage:
   python tools/make_presets.py defaults SNAPSHOT.json   # refresh tools/fdam_defaults.json
@@ -18,7 +18,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULTS = os.path.join(HERE, "fdam_defaults.json")
-OUT = os.path.join(HERE, "..", "rack", "presets", "FDAM")
+OUT = os.path.join(HERE, "..", "presets", "FDAM")
 
 # Module data: models 0 Classic, 1 Phase distortion, 2 Wavefold, 3 Wavetable;
 # interaction 0 linear FM, 1 PM, 2 ring, 3 crossfold, 4 shape mod, 5 feedback;

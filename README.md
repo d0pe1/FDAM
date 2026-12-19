@@ -122,7 +122,7 @@ rack-mcp's `list_context_menu` / `invoke_context_menu` reach.
 - `tests/test_dsp.cpp`: headless tests (137): the reference checklist,
   band-limiting, oversampling, models, wavetables, interactions, ABUSE,
   sequencer, CPU
-- `rack/`: the Rack plugin
+- `src/`, `res/`, `presets/`, `plugin.json`, `Makefile`: the Rack plugin
 - `tools/`: see `tools/tools.md`
 - `docs/DFAM-REFERENCE.md`: the architecture research the voice is built on;
   `docs/RELEASE.md`: what a VCV Library release still needs
@@ -136,9 +136,9 @@ Windows, MSYS2 MINGW64):
 ```
 g++ -std=c++17 -O2 -Wall -Wextra -Idsp/include tests/test_dsp.cpp -o build/test_dsp -static
 ./build/test_dsp
-make -C rack RACK_DIR=<path to Rack-SDK>          # build
-make -C rack RACK_DIR=<path to Rack-SDK> dist     # .vcvplugin package
-make -C rack RACK_DIR=<path to Rack-SDK> install  # into your Rack user folder
+make RACK_DIR=<path to Rack-SDK>          # build
+make RACK_DIR=<path to Rack-SDK> dist     # .vcvplugin package
+make RACK_DIR=<path to Rack-SDK> install  # into your Rack user folder
 ```
 
 The tests need only a C++17 compiler; the DSP headers have no Rack dependency.
