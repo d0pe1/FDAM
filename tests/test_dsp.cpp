@@ -953,10 +953,276 @@ static void benchmark() {
 		const double ns = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count() / n * 1e9;
 		std::printf("     one voice, %dx oversampled: %.1f ns/sample = %.2f %% of one core\n", os, ns, ns * 48000 / 1e9 * 100);
 	}
+	// The analog character and the filter models, timed alike against Clean.
+	auto timed = [&](int type, int lvl) {
+		VoiceParams Q = P;
+		Q.oversample = 2;
+		Q.analog = lvl;
+		Q.filterType = type;
+		Voice w;
+		w.sampleRate = SR;
+		auto t1 = std::chrono::steady_clock::now();
+		for (int i = 0; i < n / 2; i++) {
+			VoiceIn in;
+			in.trigger = i % 6000 == 0;
+			sink = sink + w.process(Q, in).vca;
+		}
+		return std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count() / (n / 2) * 1e9;
+	};
+	const double clean = timed(Filter::Ladder24, 0);
+	const char* typeName[] = {"ladder", "SVF", "diode"};
+	double worst = 0;
+	for (int type = 0; type < Filter::kTypes; type++) {
+		const double ns = timed(type, 2);
+		worst = std::fmax(worst, ns);
+		std::printf("     2x, worn, %s: %.1f ns/sample (clean ladder %.1f)\n", typeName[type], ns, clean);
+	}
+	check(worst < 1.4 * clean, "worn character, any filter: under 1.4x the clean ladder's cost (tools/bench_voice: +3 %)", worst / clean, 1.4);
+}
+
+// A fingerprint of the voice's output across many settings, computed with the
+// 2.0.0 DSP before the analog layer and the new filters existed: the Clean
+// character with the ladder must reproduce it bit for bit, so patches made
+// before them sound the same.
+static uint64_t cleanFingerprint() {
+	uint64_t h = 1469598103934665603ull;
+	auto mixIn = [&](float x) {
+		uint32_t b;
+		std::memcpy(&b, &x, 4);
+		h = (h ^ b) * 1099511628211ull;
+	};
+	for (int c = 0; c < 8; c++) {
+		VoiceParams P;
+		P.vcoDecay = 0.4f;
+		P.vco1EgAmt = 0.5f;
+		P.vco2Freq = 0.3f;
+		P.fmAmt = 0.1f * c;
+		P.noiseLevel = 0.3f;
+		P.cutoff = 0.3f + 0.08f * c;
+		P.resonance = 0.13f * c;
+		P.vcfEgAmt = 0.4f;
+		P.noiseVcfMod = c == 3 ? 0.3f : 0.f;
+		P.parallel = c == 4 ? 0.5f : 0.f;
+		P.oversample = c % 3 == 0 ? 1 : (c % 3 == 1 ? 2 : 4);
+		P.vco1Model = c % 4;
+		P.vco2Shape = 0.5f * c;
+		P.interaction = c % VoiceParams::kInteractions;
+		P.sync = c == 5;
+		P.abuseAmt = c >= 6 ? 0.4f : 0.f;
+		P.abuseAlgo = c % Abuse::kAlgos;
+		P.abusePost = c == 7;
+		if (c == 2 || c == 6) P.filterMode = HighPass;
+		VoiceIn in;
+		auto a = render(P, in, 6000, {0, 2500, 4000});
+		for (const VoiceOut& o : a) {
+			mixIn(o.vca);
+			mixIn(o.vco1);
+			mixIn(o.vco2);
+		}
+	}
+	return h;
+}
+
+// Level of frequency f in x (Hann-windowed Goertzel), linear.
+static double toneLevel(const std::vector<float>& x, double f) {
+	const size_t n = x.size();
+	const double w = 2 * 3.141592653589793 * f / SR, c = 2 * std::cos(w);
+	double s1 = 0, s2 = 0;
+	for (size_t i = 0; i < n; i++) {
+		const double h = 0.5 - 0.5 * std::cos(2 * 3.141592653589793 * double(i) / double(n - 1));
+		const double s = x[i] * h + c * s1 - s2;
+		s2 = s1;
+		s1 = s;
+	}
+	return std::sqrt(s1 * s1 + s2 * s2 - c * s1 * s2);
+}
+static std::vector<float> take(const std::vector<VoiceOut>& a, float VoiceOut::*f, size_t from, size_t n) {
+	std::vector<float> x;
+	for (size_t i = from; i < from + n && i < a.size(); i++) x.push_back(a[i].*f);
+	return x;
+}
+
+static void analogAndFilters() {
+	std::printf("-- analog character and filter models\n");
+	check(cleanFingerprint() == 0xa48ae26fcb8fb91bull, "Clean + ladder reproduces the 2.0.0 output bit for bit");
+
+	// Filter models at 96 kHz, small signal, resonance 0: LP / BP / HP shapes.
+	const char* typeName[] = {"ladder", "SVF", "diode"};
+	for (int type = 0; type < Filter::kTypes; type++) {
+		auto gainDb = [&](int mode, float f) {
+			Filter flt;
+			const float sr = 96000.f, fc = 1000.f;
+			const int n = 19200;
+			double si = 0, so = 0;
+			for (int i = 0; i < n; i++) {
+				const float x = 0.05f * std::sin(2.f * kPi * f * float(i) / sr);
+				const float y = flt.process(x, fc, 0.f, sr, type, mode, 0.f);
+				if (i >= n / 2) {
+					si += double(x) * x;
+					so += double(y) * y;
+				}
+			}
+			return 10 * std::log10(so / si);
+		};
+		char what[160];
+		const double lpLo = gainDb(LowPass, 125.f), lpHi = gainDb(LowPass, 8000.f);
+		std::snprintf(what, sizeof what, "%s LP: passes 1/8 fc, cuts 8 fc by > 30 dB", typeName[type]);
+		check(lpLo > -3 && lpHi < -30, what, lpLo, lpHi);
+		const double hpLo = gainDb(HighPass, 125.f), hpHi = gainDb(HighPass, 8000.f);
+		std::snprintf(what, sizeof what, "%s HP: passes 8 fc, cuts 1/8 fc by > 30 dB", typeName[type]);
+		check(hpHi > -3 && hpLo < -30, what, hpHi, hpLo);
+		const double bpC = gainDb(BandPass, 1000.f), bpLo = gainDb(BandPass, 125.f), bpHi = gainDb(BandPass, 8000.f);
+		std::snprintf(what, sizeof what, "%s BP: fc 12 dB above 1/8 fc and 8 fc", typeName[type]);
+		check(bpC > bpLo + 12 && bpC > bpHi + 12, what, bpC - bpLo, bpC - bpHi);
+	}
+	// SVF and diode self-oscillate at full resonance, held in level.
+	for (int type = Filter::Svf12; type <= Filter::Diode12; type++) {
+		VoiceParams P = quiet();
+		P.filterType = type;
+		P.resonance = 1.f;
+		P.cutoff = 0.5f;
+		VoiceIn in;
+		in.vcaCv = 8.f;
+		auto a = render(P, in, 48000, {});
+		double pk = 0;
+		bool fin = true;
+		for (auto& o : a) {
+			fin = fin && std::isfinite(o.vca);
+			pk = std::fmax(pk, std::fabs(o.vca));
+		}
+		const double r = rms(a, &VoiceOut::vca, 24000);
+		check(fin && r > 0.1 && pk < 5.6, type == Filter::Svf12 ? "SVF self-oscillates at full resonance, bounded"
+		                                                        : "diode filter self-oscillates at full resonance, bounded",
+		      r, pk);
+	}
+
+	// Analog: deterministic for a seed; seeds differ in pitch by a few cents.
+	{
+		VoiceParams P = quiet();
+		P.vco1Level = 0.7f;
+		P.analog = 1;
+		VoiceIn in;
+		in.vcaCv = 8.f;
+		auto a = render(P, in, 24000, {});
+		auto b = render(P, in, 24000, {});
+		check(maxDiff(a, b, &VoiceOut::vca) == 0.0, "analog: the same seed renders the same");
+		P.seed = 2;
+		auto c = render(P, in, 24000, {});
+		const double cents = 1200 * std::log2(freqOf(c, &VoiceOut::vco1, 0) / freqOf(a, &VoiceOut::vco1, 0));
+		check(std::fabs(cents) > 0.05 && std::fabs(cents) < 15, "analog: another unit (seed) is a few cents off", cents, 15);
+	}
+	// Drift: the pitch wanders over seconds; Clean does not.
+	for (int lvl = 0; lvl <= 1; lvl++) {
+		VoiceParams P = quiet();
+		P.analog = lvl;
+		VoiceIn in;
+		auto a = render(P, in, 48000 * 4, {});
+		double lo = 1e9, hi = -1e9;
+		for (int w = 0; w < 8; w++) {
+			std::vector<VoiceOut> seg(a.begin() + w * 24000, a.begin() + (w + 1) * 24000);
+			const double c = 1200 * std::log2(freqOf(seg, &VoiceOut::vco1, 0) / kC4);
+			lo = std::fmin(lo, c);
+			hi = std::fmax(hi, c);
+		}
+		if (lvl == 0)
+			check(hi - lo < 0.01, "clean: pitch steady over 4 s (cents spread)", hi - lo, 0.01);
+		else
+			check(hi - lo > 0.5 && hi - lo < 20, "analog: pitch drifts over 4 s (cents spread)", hi - lo, 20);
+	}
+	// Even harmonics: a sine through the mixer, VCA held open.
+	{
+		double h2[3];
+		for (int lvl = 0; lvl <= 2; lvl++) {
+			VoiceParams P = quiet();
+			P.vco1Level = 0.7f;
+			P.vco1Shape = 0.f;
+			P.cutoff = 1.f;
+			P.analog = lvl;
+			VoiceIn in;
+			in.vcaCv = 8.f;
+			auto a = render(P, in, 48000, {});
+			std::vector<VoiceOut> seg(a.begin() + 24000, a.end());
+			const double f = freqOf(seg, &VoiceOut::vca, 0);
+			auto x = take(a, &VoiceOut::vca, 24000, 24000);
+			h2[lvl] = 20 * std::log10(toneLevel(x, 2 * f) / toneLevel(x, f));
+		}
+		check(h2[0] < -70, "clean: no 2nd harmonic (dB rel. fundamental)", h2[0], -70);
+		check(h2[1] > -45 && h2[1] < -22, "analog: 2nd harmonic present (dB)", h2[1], -45);
+		check(h2[2] > h2[1], "worn: more 2nd harmonic than analog", h2[2], h2[1]);
+	}
+	// A closed VCA leaks a little; a trigger thumps; clean does neither.
+	{
+		double leak[2], thump[2];
+		for (int lvl = 0; lvl <= 1; lvl++) {
+			VoiceParams P = quiet();
+			P.vco1Level = 0.7f;
+			P.analog = lvl;
+			VoiceIn in;
+			auto a = render(P, in, 24000, {});
+			leak[lvl] = rms(a, &VoiceOut::vca, 12000);
+			VoiceParams Q = quiet();
+			Q.analog = lvl;
+			auto b = render(Q, in, 4800, {0});
+			thump[lvl] = 0;
+			for (auto& o : b) thump[lvl] = std::fmax(thump[lvl], std::fabs(o.vca));
+		}
+		check(leak[0] == 0.0 && leak[1] > 1e-4 && leak[1] < 0.02, "analog: a closed VCA bleeds (clean: silent)", leak[0], leak[1]);
+		check(thump[0] < 1e-3 && thump[1] > 0.01, "analog: the VCA thumps as it opens (peak V, clean vs analog)", thump[0],
+		      thump[1]);
+	}
+	// Noise: darker in analog (first-difference energy relative to level).
+	{
+		double bright[2];
+		for (int lvl = 0; lvl <= 1; lvl++) {
+			VoiceParams P = quiet();
+			P.noiseLevel = 0.5f;
+			P.cutoff = 1.f;
+			P.analog = lvl;
+			VoiceIn in;
+			in.vcaCv = 8.f;
+			auto a = render(P, in, 24000, {});
+			double d = 0, s = 0;
+			for (size_t i = 1; i < a.size(); i++) {
+				d += double(a[i].vca - a[i - 1].vca) * (a[i].vca - a[i - 1].vca);
+				s += double(a[i].vca) * a[i].vca;
+			}
+			bright[lvl] = std::sqrt(d / s);
+		}
+		check(bright[1] < 0.85 * bright[0], "analog: noise darker than clean (brightness ratio)", bright[1] / bright[0], 0.85);
+	}
+	// Everything at once, every filter, mode and character: finite, bounded.
+	{
+		bool ok = true;
+		double worst = 0;
+		for (int type = 0; type < Filter::kTypes; type++)
+			for (int mode = 0; mode < 3; mode++)
+				for (int lvl = 0; lvl <= 2; lvl++)
+					for (int os : {1, 4}) {
+						VoiceParams P;
+						P.filterType = type;
+						P.filterMode = mode;
+						P.analog = lvl;
+						P.oversample = os;
+						P.resonance = 1.f;
+						P.fmAmt = 0.6f;
+						P.noiseLevel = 0.5f;
+						P.vcfEgAmt = 1.f;
+						P.abuseAmt = 0.5f;
+						P.volume = 1.f;
+						VoiceIn in;
+						auto a = render(P, in, 9600, {0, 3000, 6000});
+						for (auto& o : a) {
+							ok = ok && std::isfinite(o.vca);
+							worst = std::fmax(worst, std::fabs(o.vca));
+						}
+					}
+		check(ok && worst <= 5.5, "all filters x modes x characters, resonance max, ABUSE: finite, within 5.5 V", worst, 5.5);
+	}
 }
 
 int main() {
 	checklist();
+	analogAndFilters();
 	oscillator();
 	oversampling();
 	userTables();

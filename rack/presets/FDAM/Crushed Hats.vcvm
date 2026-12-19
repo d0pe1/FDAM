@@ -56,7 +56,7 @@
    "id": 12
   },
   {
-   "value": 1,
+   "value": 2,
    "id": 13
   },
   {
@@ -727,6 +727,9 @@
   "interaction": 0,
   "abuseAlgo": 3,
   "abusePost": 1,
+  "filterType": 0,
+  "analog": 1,
+  "vcfModes": 3,
   "lockTargets": [
    14,
    9,

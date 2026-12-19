@@ -33,10 +33,18 @@ Signal flow, left to right on the panel:
 - **ABUSE** with **CHAR**acter: fold, rectify, decimate, bitcrush, a 0.3-20 ms
   comb and slew (right-click, *ABUSE algorithm*), before or after the filter
   (*ABUSE position*). At 0 it is out of the signal path entirely.
-- **Filter**: 4-pole ladder, LP or HP, with CUTOFF, RESO, its own envelope
-  (VCF DECAY, VCF EG) and NOISE>VCF modulation. PARALLEL adds the unfiltered mix
-  after it.
+- **Filter**: LP, BP or HP (MODE) in one of three models (right-click,
+  *Filter model*): a 24 dB transistor ladder, a 12 dB state-variable filter with
+  clipping integrators, a 12 dB diode-clipped filter that screams. CUTOFF, RESO,
+  its own envelope (VCF DECAY, VCF EG) and NOISE>VCF modulation. PARALLEL adds
+  the unfiltered mix after it.
 - **VCA**: envelope with fast or slow attack (ATK F/S), VCA DECAY, VOLUME.
+- **Character** (right-click): *Analog* (new modules) gives each FDAM its own
+  component tolerances and adds slow pitch drift and jitter, soft waveform
+  corners and edges, an asymmetric mixer (even harmonics), per-stage ladder
+  saturation, per-hit variation, darker noise, VCA thump and bleed. *Worn* is
+  more of it. *Clean* is exact, and reproduces the earlier output bit for bit
+  (a test checks it); patches saved before Character existed load Clean.
 
 Velocity scales all three envelopes. **Anti-aliasing** (right-click): the
 oscillators, interactions, mixer, ABUSE and filter run oversampled and are
@@ -111,7 +119,7 @@ rack-mcp's `list_context_menu` / `invoke_context_menu` reach.
 ## Layout of this repository
 
 - `dsp/include/fdam/`: the DSP, header-only, no Rack dependency
-- `tests/test_dsp.cpp`: headless tests (113): the reference checklist,
+- `tests/test_dsp.cpp`: headless tests (137): the reference checklist,
   band-limiting, oversampling, models, wavetables, interactions, ABUSE,
   sequencer, CPU
 - `rack/`: the Rack plugin

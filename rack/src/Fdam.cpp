@@ -27,6 +27,14 @@ const std::vector<std::string> kAbuseNames = {"Wavefold (character: asymmetry)",
                                               "Decimate (character: jitter)", "Bitcrush (character: grid offset)",
                                               "Comb, 0.3-20 ms feedback (character: delay)", "Slew (character: rise vs fall)"};
 const char* const kAbuseShort[] = {"FOLD", "RECTIFY", "DECIMATE", "CRUSH", "COMB", "SLEW"};
+const std::vector<std::string> kFilterNames = {"Ladder 24 dB: thick, the DFAM's kind (default)",
+                                               "State variable 12 dB: round, open, sings",
+                                               "Diode 12 dB: resonance that screams and tears"};
+const char* const kFilterShort[] = {"LADDER", "SVF", "DIODE"};
+const char* const kModeShort[] = {"LP", "BP", "HP"};
+const std::vector<std::string> kAnalogNames = {"Clean: exact and steady (FDAM 2.0.0's sound)",
+                                               "Analog: drift, tolerances, warm saturation (default)",
+                                               "Worn: an old unit, further from ideal"};
 
 // SHAPE by name, for the oscillator's current model.
 struct ShapeQuantity : ParamQuantity {
@@ -164,6 +172,12 @@ struct Fdam : Module {
 	int interaction = fdam::VoiceParams::LinearFM;  // VCO1 -> VCO2 mode (right-click menu)
 	int abuseAlgo = fdam::Abuse::Fold;              // right-click menu
 	int abusePost = 0;                              // 0 before the filter, 1 after
+	int filterType = fdam::Filter::Ladder24;        // right-click menu
+	// Analog character (right-click menu): 0 clean, 1 analog, 2 worn. New
+	// modules start analog; patches saved before it existed load clean, so
+	// they sound as they did. `seed` is this unit's component tolerances.
+	int analog = 1;
+	uint32_t seed = 1;
 
 	// Parameter locks: 4 lanes, each aimed at one synth knob (right-click menu).
 	// A step's lock knob below 0 is "off"; 0..1 replaces the target's whole
@@ -217,6 +231,7 @@ struct Fdam : Module {
 	Fdam() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		fdam::wavetables();  // build the shared bank here (~30 ms once), never in the audio thread
+		seed = random::u32() | 1u;  // every new FDAM is a different unit
 		const float c4 = fdam::kC4;
 		// Oscillators
 		configParam(VCO_DECAY_PARAM, 0.f, 1.f, 0.25f, "VCO decay", " s", 1000.f, 0.01f);
@@ -242,7 +257,7 @@ struct Fdam : Module {
 		configParam(VCO2_LEVEL_PARAM, 0.f, 1.f, 0.7f, "VCO 2 level", " %", 0.f, 100.f);
 		configParam(PARALLEL_PARAM, 0.f, 1.f, 0.f, "Parallel (unfiltered mix after the filter)", " %", 0.f, 100.f);
 		// Filter
-		configSwitch(VCF_MODE_PARAM, 0.f, 1.f, 0.f, "VCF mode", {"Low-pass", "High-pass"});
+		configSwitch(VCF_MODE_PARAM, 0.f, 2.f, 0.f, "VCF mode", {"Low-pass", "Band-pass", "High-pass"});
 		configParam(CUTOFF_PARAM, 0.f, 1.f, 0.6f, "Cutoff", " Hz", 1000.f, 20.f);
 		configParam(RESONANCE_PARAM, 0.f, 1.f, 0.f, "Resonance", " %", 0.f, 100.f);
 		configParam(VCF_DECAY_PARAM, 0.f, 1.f, 0.3f, "VCF decay", " s", 1000.f, 0.01f);
@@ -355,6 +370,8 @@ struct Fdam : Module {
 		interaction = fdam::VoiceParams::LinearFM;
 		abuseAlgo = fdam::Abuse::Fold;
 		abusePost = 0;
+		filterType = fdam::Filter::Ladder24;
+		analog = 1;
 		setTable(0, "");
 		setTable(1, "");
 	}
@@ -367,6 +384,10 @@ struct Fdam : Module {
 		json_object_set_new(root, "interaction", json_integer(interaction));
 		json_object_set_new(root, "abuseAlgo", json_integer(abuseAlgo));
 		json_object_set_new(root, "abusePost", json_integer(abusePost));
+		json_object_set_new(root, "filterType", json_integer(filterType));
+		json_object_set_new(root, "analog", json_integer(analog));
+		json_object_set_new(root, "seed", json_integer(seed));
+		json_object_set_new(root, "vcfModes", json_integer(3));  // the VCF switch is LP/BP/HP
 		json_t* lt = json_array();
 		for (int t : lockTarget) json_array_append_new(lt, json_integer(t));
 		json_object_set_new(root, "lockTargets", lt);
@@ -404,6 +425,16 @@ struct Fdam : Module {
 			interaction = clamp((int)json_integer_value(v), 0, fdam::VoiceParams::kInteractions - 1);
 		if (json_t* v = json_object_get(root, "abuseAlgo")) abuseAlgo = clamp((int)json_integer_value(v), 0, fdam::Abuse::kAlgos - 1);
 		if (json_t* v = json_object_get(root, "abusePost")) abusePost = json_integer_value(v) ? 1 : 0;
+		json_t* ft = json_object_get(root, "filterType");
+		filterType = ft ? clamp((int)json_integer_value(ft), 0, fdam::Filter::kTypes - 1) : fdam::Filter::Ladder24;
+		// A patch from before the analog character: load it clean, as it sounded.
+		json_t* an = json_object_get(root, "analog");
+		analog = an ? clamp((int)json_integer_value(an), 0, 2) : 0;
+		if (json_t* v = json_object_get(root, "seed")) seed = (uint32_t)json_integer_value(v) | 1u;
+		// Before 2.0.0's release the VCF switch was LP/HP (0/1); now LP/BP/HP.
+		// Rack restores params before this data, so move an old HP to 2.
+		if (!json_object_get(root, "vcfModes") && params[VCF_MODE_PARAM].getValue() > 0.5f)
+			params[VCF_MODE_PARAM].setValue(2.f);
 		if (json_t* lt = json_object_get(root, "lockTargets")) {
 			for (int lane = 0; lane < kLanes && lane < (int)json_array_size(lt); lane++) {
 				const int t = (int)json_integer_value(json_array_get(lt, lane));
@@ -523,7 +554,10 @@ struct Fdam : Module {
 		P.vco1Level = val(VCO1_LEVEL_PARAM);
 		P.noiseLevel = val(NOISE_LEVEL_PARAM);
 		P.vco2Level = val(VCO2_LEVEL_PARAM);
-		P.vcfHighpass = val(VCF_MODE_PARAM) > 0.5f;
+		P.filterMode = clamp((int)std::round(val(VCF_MODE_PARAM)), 0, 2);
+		P.filterType = filterType;
+		P.analog = analog;
+		P.seed = seed;
 		P.cutoff = val(CUTOFF_PARAM);
 		P.resonance = val(RESONANCE_PARAM);
 		P.vcfDecay = val(VCF_DECAY_PARAM);
@@ -817,6 +851,9 @@ struct FdamWidget : ModuleWidget {
 		Fdam* m = getModule<Fdam>();
 		if (!m) return;
 		menu->addChild(new MenuSeparator);
+		menu->addChild(createIndexPtrSubmenuItem("Character", kAnalogNames, &m->analog));
+		menu->addChild(createMenuItem("New unit (other tolerances)", "", [=]() { m->seed = random::u32() | 1u; }));
+		menu->addChild(createIndexPtrSubmenuItem("Filter model", kFilterNames, &m->filterType));
 		menu->addChild(createIndexPtrSubmenuItem("VCO 1 model", kModelNames, &m->vcoModel[0]));
 		menu->addChild(createIndexPtrSubmenuItem("VCO 2 model", kModelNames, &m->vcoModel[1]));
 		for (int v = 0; v < 2; v++) {
@@ -966,9 +1003,24 @@ struct FdamWidget : ModuleWidget {
 		small(Fdam::NOISE_LEVEL_PARAM, 105.f, 33.f, "NOISE/EXT");
 		small(Fdam::VCO2_LEVEL_PARAM, 105.f, 47.f, "VCO2");
 		// Filter and amp, decays underneath.
-		sw2(Fdam::VCF_MODE_PARAM, 120.f, r1, "LP/HP");
+		addParam(createParamCentered<CKSSThree>(mm2px(Vec(120.f, r1)), module, Fdam::VCF_MODE_PARAM));
+		addLabel(this, Vec(120.f, r1 - 7.8f), "MODE");
 		addParam(createParamCentered<RoundLargeBlackKnob>(mm2px(Vec(137.f, r1)), module, Fdam::CUTOFF_PARAM));
 		addLabel(this, Vec(137.f, r1 - 9.f), "CUTOFF");
+		{
+			// Filter model and mode under CUTOFF, e.g. "LADDER LP".
+			DynLabel* l = new DynLabel;
+			l->get = [=]() {
+				if (!module) return std::string("LADDER LP");
+				const int md = clamp((int)std::round(module->params[Fdam::VCF_MODE_PARAM].getValue()), 0, 2);
+				return std::string(kFilterShort[module->filterType]) + " " + kModeShort[md];
+			};
+			l->fontSize = 4.2f;
+			l->color = nvgRGB(0xff, 0x9a, 0x4a);
+			l->box.size = mm2px(Vec(18.f, 3.f));
+			l->box.pos = mm2px(Vec(137.f, r1 + 8.2f)).minus(l->box.size.div(2));
+			addChild(l);
+		}
 		big(Fdam::RESONANCE_PARAM, 155.f, r1, "RESO");
 		sw2(Fdam::VCA_ATTACK_PARAM, 171.f, r1, "ATK F/S");
 		big(Fdam::VOLUME_PARAM, 189.f, r1, "VOLUME");

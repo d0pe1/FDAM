@@ -23,8 +23,9 @@ OUT = os.path.join(HERE, "..", "rack", "presets", "FDAM")
 # Module data: models 0 Classic, 1 Phase distortion, 2 Wavefold, 3 Wavetable;
 # interaction 0 linear FM, 1 PM, 2 ring, 3 crossfold, 4 shape mod, 5 feedback;
 # ABUSE 0 fold, 1 rectify, 2 decimate, 3 crush, 4 comb, 5 slew.
+# No "seed": a preset keeps the loading module's own component tolerances.
 BASE_DATA = {"vco1Model": 0, "vco2Model": 0, "oversample": 2, "interaction": 0, "abuseAlgo": 0, "abusePost": 0,
-             "lockTargets": [14, 9, 20, 5]}
+             "filterType": 0, "analog": 1, "vcfModes": 3, "lockTargets": [14, 9, 20, 5]}
 
 # A 16-step groove: accents on the quarters, ghosts between.
 GROOVE_VEL = [5, 0.8, 2.5, 1.2, 4.5, 0.8, 3, 1.5, 5, 1, 2.5, 3.5, 4.5, 0.8, 3, 2]
@@ -45,7 +46,7 @@ PRESETS = {
     "Tom Solo": (dict(KICK, **steps("velocity", GROOVE_VEL), **steps("pitch", TOM_PITCH)), {}),
     "Metal Ring": (dict(KICK, **{"VCO 1 frequency": 0.5, "VCO 2 frequency": 1.3, "VCO 2 shape": 4, "1 -> 2 depth": 0.75,
                                  "VCO 1 EG amount": 0.15, "VCO 2 EG amount": 0.2, "VCO 2 level": 0.8, "VCO 1 level": 0.3,
-                                 "VCF mode": 1, "Cutoff": 0.62, "Resonance": 0.5, "VCA decay": 0.22, "Noise / ext level": 0.25},
+                                 "VCF mode": 2, "Cutoff": 0.62, "Resonance": 0.5, "VCA decay": 0.22, "Noise / ext level": 0.25},
                          **steps("pitch", [0, 0.3, 0.7, 0.1, 0.45, 0, 0.9, 0.2, 0, 0.6, 0.3, 1.1, 0.15, 0.5, 0.8, 0.25]),
                          **steps("velocity", GROOVE_VEL)),
                    {"vco2Model": 3, "interaction": 2}),
@@ -59,7 +60,7 @@ PRESETS = {
                                "ABUSE character": 0.3, "VCO EG curve": -0.9},
                        **steps("velocity", GROOVE_VEL)),
                  {"vco1Model": 1, "vco2Model": 1, "abuseAlgo": 4, "abusePost": 1}),
-    "Crushed Hats": (dict(KICK, **{"VCO 1 level": 0.1, "VCO 2 level": 0.2, "Noise / ext level": 1.0, "VCF mode": 1,
+    "Crushed Hats": (dict(KICK, **{"VCO 1 level": 0.1, "VCO 2 level": 0.2, "Noise / ext level": 1.0, "VCF mode": 2,
                                    "Cutoff": 0.8, "Resonance": 0.25, "VCF EG amount": 0.0, "VCA decay": 0.12,
                                    "VCO 1 frequency": 2.5, "VCO 2 frequency": 3.2, "ABUSE amount": 0.5,
                                    "ABUSE character": 0.4},

@@ -11,8 +11,13 @@ Rack 2 plugins number their versions 2.x.y, so the first release is 2.0.0.
   your folders, Serum's format included).
 - Six VCO 1 to VCO 2 interactions: linear FM, phase modulation, ring
   modulation, crossfold, audio-rate shape modulation, feedback FM; hard sync.
-- Mixer with noise or external input, 4-pole ladder filter (LP/HP), three
-  decay envelopes scaled by velocity, VCA with fast or slow attack.
+- Mixer with noise or external input; LP/BP/HP filter in three models (24 dB
+  ladder, 12 dB state variable, 12 dB diode); three decay envelopes scaled by
+  velocity; VCA with fast or slow attack.
+- Character: Analog (default for new modules) and Worn add per-unit component
+  tolerances, pitch drift and jitter, soft waveforms, even-harmonic mixer
+  saturation, per-stage ladder saturation, per-hit variation, darker noise,
+  VCA thump and bleed. Clean is exact.
 - ABUSE stage: fold, rectify, decimate, bitcrush, comb, slew; before or after
   the filter.
 - Anti-aliasing by oversampling (off, normal, high).

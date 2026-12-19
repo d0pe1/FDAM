@@ -727,6 +727,9 @@
   "interaction": 5,
   "abuseAlgo": 0,
   "abusePost": 1,
+  "filterType": 0,
+  "analog": 1,
+  "vcfModes": 3,
   "lockTargets": [
    14,
    9,

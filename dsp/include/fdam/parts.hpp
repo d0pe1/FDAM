@@ -1,4 +1,4 @@
-// FDAM building blocks: white noise, the decay envelope, the ladder filter.
+// FDAM building blocks: noise, the decay envelope, the filters, ABUSE.
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cmath>
@@ -75,9 +75,6 @@ struct DecayEnv {
 	float pos = 0.f, peak = 0.f, start = 0.f;
 };
 
-// 4-pole ladder, trapezoidal (TPT) one-poles with the feedback loop solved
-// implicitly; tanh on the loop input for the analog-style drive. LP is the
-// last stage, HP the binomial combination (1 - LP1)^4 of the stage taps.
 // ABUSE: one sound-destruction stage, placed before or after the filter.
 // `amount` 0 leaves the signal untouched for every algorithm; `character`
 // 0..1 is each algorithm's second dimension. Runs at the voice's
@@ -166,10 +163,27 @@ struct Abuse {
 	}
 };
 
+// tanh within 0.2 % for |x| < 3, and saturated beyond: cheap enough to run
+// in every filter stage at the oversampled rate.
+inline float fastTanh(float x) {
+	if (x > 3.f) return 1.f;
+	if (x < -3.f) return -1.f;
+	const float x2 = x * x;
+	return x * (27.f + x2) / (27.f + 9.f * x2);
+}
+
+enum FilterMode { LowPass, BandPass, HighPass };
+
+// 4-pole transistor ladder, trapezoidal (TPT) one-poles with the feedback loop
+// solved implicitly; tanh on the loop input. `k` 0..4.2, past 4 it
+// self-oscillates. Taps give LP (the last stage), BP (LP2 x HP2) and HP
+// ((1 - LP1)^4). `sat` 0 is the clean 2.0.0 ladder, bit for bit; above 0 every
+// stage saturates (the ladder thickens as it is driven) and part of the
+// resonance makeup goes, so resonance thins the bass as on the hardware.
 struct Ladder {
 	float s[4] = {0.f, 0.f, 0.f, 0.f};
-	float lp = 0.f, hp = 0.f;
-	void process(float x, float cutoffHz, float k, float sampleRate) {
+	float lp = 0.f, bp = 0.f, hp = 0.f;
+	void process(float x, float cutoffHz, float k, float sampleRate, float sat = 0.f) {
 		float fc = cutoffHz;
 		const float fmax = 0.45f * sampleRate;
 		if (fc < 10.f) fc = 10.f;
@@ -178,19 +192,91 @@ struct Ladder {
 		const float G = g / (1.f + g), beta = 1.f / (1.f + g);
 		const float G2 = G * G, G3 = G2 * G, G4 = G3 * G;
 		const float S = G3 * beta * s[0] + G2 * beta * s[1] + G * beta * s[2] + beta * s[3];
-		// Full resonance makeup: the DC gain stays 1 as k rises.
-		float u = (x * (1.f + k) - k * S) / (1.f + k * G4);
-		u = std::tanh(u);
+		// Resonance makeup: full when clean (DC gain stays 1), half with `sat`.
+		const float makeup = sat > 0.f ? 1.f - 0.5f * (sat > 1.f ? 1.f : sat) : 1.f;
+		float u = (x * (1.f + k * makeup) - k * S) / (1.f + k * G4);
+		u = sat > 0.f ? fastTanh(u) : std::tanh(u);
 		float y[4];
 		float in = u;
-		for (int i = 0; i < 4; i++) {
-			float v = (in - s[i]) * G;
-			y[i] = v + s[i];
-			s[i] = y[i] + v;
-			in = y[i];
+		if (sat > 0.f) {
+			// Each stage's input through the transistor pair's tanh, driven
+			// harder the more worn the unit.
+			const float d = 1.f + 0.4f * sat, id = 1.f / d;
+			for (int i = 0; i < 4; i++) {
+				float v = (fastTanh(d * in) * id - s[i]) * G;
+				y[i] = v + s[i];
+				s[i] = y[i] + v;
+				in = y[i];
+			}
+		}
+		else {
+			for (int i = 0; i < 4; i++) {
+				float v = (in - s[i]) * G;
+				y[i] = v + s[i];
+				s[i] = y[i] + v;
+				in = y[i];
+			}
 		}
 		lp = y[3];
+		bp = 4.f * (y[1] - 2.f * y[2] + y[3]);
 		hp = u - 4.f * y[0] + 6.f * y[1] - 4.f * y[2] + y[3];
+	}
+};
+
+// 2-pole state-variable filter (trapezoidal, Simper's form) with its two
+// integrators clipped, which is what makes analog SVFs sing instead of
+// ring. `res` 0..1; near the top the damping goes slightly negative and the
+// filter self-oscillates, held in level by the clipping.
+//   Smooth: soft, roomy integrator limits: a round, open 12 dB sound.
+//   Diode:  the band-pass state runs through asymmetric diode clipping at a
+//           low level, and the input is driven: resonance screams and
+//           tears instead of whistling.
+struct Svf {
+	float ic1 = 0.f, ic2 = 0.f;
+	float lp = 0.f, bp = 0.f, hp = 0.f;
+	void process(float x, float cutoffHz, float res, float sampleRate, bool diode) {
+		float fc = cutoffHz;
+		const float fmax = 0.45f * sampleRate;
+		if (fc < 10.f) fc = 10.f;
+		if (fc > fmax) fc = fmax;
+		const float r = res < 0.f ? 0.f : (res > 1.f ? 1.f : res);
+		const float g = std::tan(kPi * fc / sampleRate);
+		const float k = diode ? 2.f - 2.25f * r : 2.f - 2.06f * r;
+		const float a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+		const float v0 = diode ? 0.7f * fastTanh(1.8f * x) : x;
+		const float v3 = v0 - ic2;
+		const float v1 = a1 * ic1 + a2 * v3;
+		const float v2 = ic2 + a2 * ic1 + a3 * v3;
+		ic1 = 2.f * v1 - ic1;
+		ic2 = 2.f * v2 - ic2;
+		if (diode) {
+			// Silicon diodes: about 0.6 V one way, a little less the other.
+			ic1 = ic1 > 0.f ? 0.6f * fastTanh(ic1 * (1.f / 0.6f)) : 0.5f * fastTanh(ic1 * (1.f / 0.5f));
+			ic2 = 1.5f * fastTanh(ic2 * (1.f / 1.5f));
+		}
+		else {
+			ic1 = 1.6f * fastTanh(ic1 * (1.f / 1.6f));
+			ic2 = 2.f * fastTanh(ic2 * 0.5f);
+		}
+		lp = v2;
+		bp = v1;
+		hp = v0 - k * v1 - v2;
+	}
+};
+
+// The VCF: one of three models, LP / BP / HP.
+struct Filter {
+	enum Type { Ladder24, Svf12, Diode12, kTypes };
+	Ladder ladder;
+	Svf svf;
+	// `res` is the RESO knob, 0..1; `sat` the analog character (0 = clean).
+	float process(float x, float cutoffHz, float res, float sampleRate, int type, int mode, float sat) {
+		if (type == Svf12 || type == Diode12) {
+			svf.process(x, cutoffHz, res, sampleRate, type == Diode12);
+			return mode == HighPass ? svf.hp : (mode == BandPass ? svf.bp : svf.lp);
+		}
+		ladder.process(x, cutoffHz, res * 4.2f, sampleRate, sat);
+		return mode == HighPass ? ladder.hp : (mode == BandPass ? ladder.bp : ladder.lp);
 	}
 };
 

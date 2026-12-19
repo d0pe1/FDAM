@@ -150,8 +150,18 @@ the mess) or **after the filter** (the mess stays raw).
 - **CUTOFF**: how bright the sound is. Low = dark and muffled, high = open.
 - **RESO** (resonance): emphasizes the cutoff point. Turned high it whistles, and
   near the top it sings on its own.
-- **LP/HP**: low-pass (cuts the highs; the usual choice) or high-pass (cuts the
-  lows: for hats, clicks, thin sounds). Hover the switch to see which.
+- **MODE**: low-pass (cuts the highs; the usual choice), band-pass (keeps only
+  a band around the cutoff: nasal, hollow, woody) or high-pass (cuts the lows:
+  for hats, clicks, thin sounds). The label under CUTOFF shows the filter and
+  its mode, e.g. *LADDER LP*.
+- **Filter model** (right-click → *Filter model*): three filters with three
+  personalities.
+  - *Ladder 24 dB*: thick and heavy, steep; the DFAM's kind of filter. High
+    resonance thins the bass, as on the real thing.
+  - *State variable 12 dB*: gentler and more open; resonance sings and rings
+    rather than whistles. Great for toms, woodblocks and band-pass percussion.
+  - *Diode 12 dB*: driven and aggressive; resonance screams, tears and
+    distorts. For acid-ish zaps and nasty hits.
 - **VCF EG**: how much the filter envelope opens (right) or closes (left) the
   filter on every hit. Right gives a bright attack that gets dark.
 - **VCF DECAY**: how long that filter movement takes.
@@ -258,7 +268,7 @@ Start from the *Classic Kick* preset, then:
   PITCH/VEL page; small changes sound like a set of toms.
 - **Snare**: NOISE up, VCO1 level medium, VCO1 FREQ middle, short VCA DECAY,
   VCF EG right, a little RESO. Try ABUSE *Crush* after the filter.
-- **Hats**: NOISE fully up, VCOs down, LP/HP on high-pass, CUTOFF high, VCA DECAY
+- **Hats**: NOISE fully up, VCOs down, MODE on high-pass, CUTOFF high, VCA DECAY
   very short. Use PROB/RATCH to make some steps random and some roll.
 - **Metal**: VCO 2 on Wavetable, SHAPE at the end (the "metal" frame), 1>2 MOD
   mode *Ring mod*, both FREQs high.
@@ -316,6 +326,9 @@ same clock and reset.
 
 | Entry | What it does |
 |---|---|
+| Character | Clean / Analog / Worn, see below |
+| New unit (other tolerances) | turns this FDAM into a different "unit": slightly different tuning, filter and decays |
+| Filter model | Ladder 24 dB, State variable 12 dB, Diode 12 dB (see *Filter*) |
 | VCO 1 / VCO 2 model | the oscillator engine (Classic, Phase distortion, Wavefold, Wavetable) |
 | VCO 1 / VCO 2 wavetable | pick a table: built-in or from your folders |
 | 1 > 2 interaction | how 1>2 MOD connects the oscillators |
@@ -324,6 +337,22 @@ same clock and reset.
 | Wavetable folders | add or remove folders for the table browser |
 | Anti-aliasing | Off / Normal / High, see below |
 | Preset | Rack's standard preset menu, with FDAM's factory presets |
+
+**Character**: how far FDAM is from a perfect, digital circuit.
+
+- *Analog* (the default for a new FDAM): the oscillators drift slowly and never
+  quite agree, so two of them beat and move; waveforms have soft corners; the
+  mixer saturates unevenly, which adds warmth; the filter saturates in every
+  stage; no two hits are exactly alike; the noise is darker; the amplifier
+  thumps softly as it opens and leaks a whisper when closed. Each FDAM is a
+  slightly different unit (its tuning, filter and decays are a little off, the
+  same way every time); *New unit* picks another.
+- *Worn*: all of that, more: an old unit that was never calibrated.
+- *Clean*: exact and steady. Patches saved before Character existed load as
+  Clean, so they sound as they did.
+
+Because Analog drifts, tune VCO 1 and VCO 2 against each other by ear rather
+than by the numbers.
 
 **Anti-aliasing**: digital oscillators can produce harsh, out-of-tune
 artifacts at high pitches, especially with folding, FM and ABUSE. FDAM avoids

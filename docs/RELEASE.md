@@ -24,7 +24,7 @@ github.com/VCVRack/library naming the plugin and the commit.
 - [x] GPL-3.0-or-later, LICENSE shipped in the plugin folder
 - [x] Panel text drawn at runtime, no fonts or images of others
 - [x] Factory presets (`rack/presets/FDAM`, from `tools/make_presets.py`)
-- [x] DSP tests headless (113 checks), anti-aliasing measured, -Wall -Wextra clean
+- [x] DSP tests headless (137 checks), anti-aliasing measured, -Wall -Wextra clean
 - [x] UTF-8 paths for wavetables (`_wfopen` on Windows, plain `fopen` elsewhere)
 - [ ] **Build on macOS and Linux.** Only Windows (MinGW) is built here. The plugin
       code is standard C++17 and the Rack API, warning-free with -Wall -Wextra, and no
