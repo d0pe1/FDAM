@@ -463,8 +463,26 @@ struct ModelLabel : PanelLabel {
 	}
 };
 
+// Adds `items` to `menu` with `add`; more than 32 are split into pages
+// ("First ... Last" submenus) so no menu grows taller than the screen.
+static void addPaged(Menu* menu, const std::vector<std::string>& items,
+                     std::function<void(Menu*, const std::string&)> add, bool stems) {
+	const size_t page = 32;
+	auto name = [=](const std::string& p) { return stems ? system::getStem(p) : system::getFilename(p); };
+	if (items.size() <= page) {
+		for (const std::string& it : items) add(menu, it);
+		return;
+	}
+	for (size_t i = 0; i < items.size(); i += page) {
+		std::vector<std::string> chunk(items.begin() + i, items.begin() + std::min(items.size(), i + page));
+		menu->addChild(createSubmenuItem(name(chunk.front()) + "  ...  " + name(chunk.back()), "", [=](Menu* sub) {
+			for (const std::string& it : chunk) add(sub, it);
+		}));
+	}
+}
+
 // One folder of the wavetable browser: subfolders as submenus (read when
-// opened), .wav files as items; more than 32 files are split into pages.
+// opened), .wav files as items; long lists of either are paged.
 static void addWavetableDir(Menu* menu, Fdam* m, int v, const std::string& dir) {
 	std::vector<std::string> dirs, files;
 	for (const std::string& e : system::getEntries(dir)) {
@@ -476,29 +494,16 @@ static void addWavetableDir(Menu* menu, Fdam* m, int v, const std::string& dir) 
 	};
 	std::sort(dirs.begin(), dirs.end(), byName);
 	std::sort(files.begin(), files.end(), byName);
-	for (const std::string& d : dirs)
-		menu->addChild(createSubmenuItem(system::getFilename(d), "", [=](Menu* sub) { addWavetableDir(sub, m, v, d); }));
-	auto addFile = [=](Menu* to, const std::string& f) {
+	addPaged(menu, dirs, [=](Menu* to, const std::string& d) {
+		to->addChild(createSubmenuItem(system::getFilename(d), "", [=](Menu* sub) { addWavetableDir(sub, m, v, d); }));
+	}, false);
+	addPaged(menu, files, [=](Menu* to, const std::string& f) {
 		to->addChild(createCheckMenuItem(
 		    system::getStem(f), "", [=]() { return m->tablePath[v] == f; },
 		    [=]() {
 			    if (m->setTable(v, f)) m->vcoModel[v] = fdam::Osc::Wavetable;
 		    }));
-	};
-	const size_t page = 32;
-	if (files.size() <= page) {
-		for (const std::string& f : files) addFile(menu, f);
-	}
-	else {
-		for (size_t i = 0; i < files.size(); i += page) {
-			const size_t end = std::min(files.size(), i + page);
-			std::vector<std::string> chunk(files.begin() + i, files.begin() + end);
-			const std::string title = system::getStem(chunk.front()) + "  ...  " + system::getStem(chunk.back());
-			menu->addChild(createSubmenuItem(title, "", [=](Menu* sub) {
-				for (const std::string& f : chunk) addFile(sub, f);
-			}));
-		}
-	}
+	}, true);
 	if (dirs.empty() && files.empty()) menu->addChild(createMenuLabel("(no .wav files)"));
 }
 
