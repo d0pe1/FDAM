@@ -88,6 +88,9 @@ struct Fdam : Module {
 		ENUMS(STEP_PITCH_PARAM, fdam::kSteps),
 		ENUMS(STEP_VELOCITY_PARAM, fdam::kSteps),
 		ENUMS(STEP_GATE_PARAM, fdam::kSteps),
+		ENUMS(STEP_PROB_PARAM, fdam::kSteps),
+		ENUMS(STEP_RATCHET_PARAM, fdam::kSteps),
+		PAGE_PARAM,
 		PARAMS_LEN
 	};
 	enum InputId {
@@ -211,13 +214,16 @@ struct Fdam : Module {
 		configSwitch(DIRECTION_PARAM, 0.f, 3.f, 0.f, "Direction", {"Forward", "Backward", "Pendulum", "Random"});
 		configSwitch(ADDRESS_MODE_PARAM, 0.f, 3.f, 0.f, "Address mode",
 		             {"Clocked", "Direct (CV picks the step)", "Offset (counter + CV)", "Interpolated (CV blends steps)"});
+		configSwitch(PAGE_PARAM, 0.f, 1.f, 0.f, "Step knobs show", {"Pitch / velocity", "Probability / ratchets"});
 		for (int i = 0; i < fdam::kSteps; i++) {
 			configParam(STEP_PITCH_PARAM + i, -5.f, 5.f, 0.f, string::f("Step %d pitch", i + 1), " V");
 			configParam(STEP_VELOCITY_PARAM + i, 0.f, 5.f, 4.5f, string::f("Step %d velocity", i + 1), " V");
 			configSwitch(STEP_GATE_PARAM + i, 0.f, 1.f, 1.f, string::f("Step %d gate", i + 1), {"Off", "On"});
+			configParam(STEP_PROB_PARAM + i, 0.f, 1.f, 1.f, string::f("Step %d probability", i + 1), " %", 0.f, 100.f);
+			configSwitch(STEP_RATCHET_PARAM + i, 1.f, 4.f, 1.f, string::f("Step %d ratchets", i + 1), {"1 hit", "2 hits", "3 hits", "4 hits"});
 		}
 		// Transport state is not sound: keep it out of Randomize.
-		for (int id : {TEMPO_PARAM, RUN_PARAM, LENGTH_PARAM, DIRECTION_PARAM, ADDRESS_MODE_PARAM, VOLUME_PARAM})
+		for (int id : {TEMPO_PARAM, RUN_PARAM, LENGTH_PARAM, DIRECTION_PARAM, ADDRESS_MODE_PARAM, VOLUME_PARAM, PAGE_PARAM})
 			paramQuantities[id]->randomizeEnabled = false;
 
 		configInput(TRIGGER_INPUT, "Trigger (replaces the sequencer's)");
@@ -334,6 +340,8 @@ struct Fdam : Module {
 			seq.steps[i].pitch = params[STEP_PITCH_PARAM + i].getValue();
 			seq.steps[i].velocity = params[STEP_VELOCITY_PARAM + i].getValue();
 			seq.steps[i].gate = params[STEP_GATE_PARAM + i].getValue() > 0.5f;
+			seq.steps[i].probability = params[STEP_PROB_PARAM + i].getValue();
+			seq.steps[i].ratchet = (int)params[STEP_RATCHET_PARAM + i].getValue();
 		}
 
 		// Transport.
@@ -514,6 +522,24 @@ static std::string folderLabel(const std::string& path) {
 }
 
 struct FdamWidget : ModuleWidget {
+	// The step knob pages: A = pitch / velocity, B = probability / ratchets.
+	std::vector<Widget*> pageA, pageB;
+	PanelLabel* rowTop = nullptr;
+	PanelLabel* rowBottom = nullptr;
+	int shownPage = -1;
+	void showPage(int page) {
+		if (page == shownPage) return;
+		shownPage = page;
+		for (Widget* w : pageA) w->visible = page == 0;
+		for (Widget* w : pageB) w->visible = page == 1;
+		if (rowTop) rowTop->text = page ? "PROB" : "PITCH";
+		if (rowBottom) rowBottom->text = page ? "RATCH" : "VEL";
+	}
+	void step() override {
+		if (module) showPage(module->params[Fdam::PAGE_PARAM].getValue() > 0.5f ? 1 : 0);
+		ModuleWidget::step();
+	}
+
 	void appendContextMenu(Menu* menu) override {
 		Fdam* m = getModule<Fdam>();
 		if (!m) return;
@@ -647,18 +673,30 @@ struct FdamWidget : ModuleWidget {
 		small(Fdam::DIRECTION_PARAM, 26.f, 100.f, "DIR");
 		small(Fdam::ADDRESS_MODE_PARAM, 26.f, 113.f, "ADDRESS");
 
+		// PAGE: the step knobs show pitch/velocity or probability/ratchets.
+		addParam(createParamCentered<CKSS>(mm2px(Vec(11.f, 113.f)), module, Fdam::PAGE_PARAM));
+		addLabel(this, Vec(11.f, 106.2f), "PAGE");
+
 		auto sx = [](int i) { return 46.f + 10.1f * i; };
 		const float yN = 61.5f, yP = 70.f, yG = 84.f, yV = 98.f;
-		addLabel(this, Vec(38.f, yP), "PITCH", 4.6f, dim);
+		rowTop = addLabel(this, Vec(38.f, yP), "PITCH", 4.6f, dim);
 		addLabel(this, Vec(38.f, yG), "GATE", 4.6f, dim);
-		addLabel(this, Vec(38.f, yV), "VEL", 4.6f, dim);
+		rowBottom = addLabel(this, Vec(38.f, yV), "VEL", 4.6f, dim);
 		for (int i = 0; i < fdam::kSteps; i++) {
 			addLabel(this, Vec(sx(i), yN), std::to_string(i + 1), 5.5f, white);
-			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PITCH_PARAM + i));
+			ParamWidget* p = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PITCH_PARAM + i);
+			ParamWidget* v = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_VELOCITY_PARAM + i);
+			ParamWidget* pr = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yP)), module, Fdam::STEP_PROB_PARAM + i);
+			ParamWidget* r = createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_RATCHET_PARAM + i);
+			for (ParamWidget* w : {p, v, pr, r}) addParam(w);
+			pageA.push_back(p);
+			pageA.push_back(v);
+			pageB.push_back(pr);
+			pageB.push_back(r);
 			addParam(createLightParamCentered<VCVLightBezelLatch<RedGreenBlueLight>>(
 			    mm2px(Vec(sx(i), yG)), module, Fdam::STEP_GATE_PARAM + i, Fdam::STEP_LIGHT + 3 * i));
-			addParam(createParamCentered<RoundSmallBlackKnob>(mm2px(Vec(sx(i), yV)), module, Fdam::STEP_VELOCITY_PARAM + i));
 		}
+		showPage(0);
 
 		// Patchbay: IN | IN | OUT, nine rows.
 		const float px[3] = {214.f, 226.f, 238.f};

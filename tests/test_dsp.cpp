@@ -703,6 +703,61 @@ static void sequencer() {
 	s.process(true, false, true, 0);  // counter 0
 	o = s.process(false, false, true, 10.f * 3.f / 16.f + 0.01f);
 	check(o.step == 3, "offset: counter 0 + 3 steps of CV = step 4", o.step, 3);
+
+	// Probability and ratchets, with a clock every 600 samples.
+	auto runBars = [](Sequencer& q, int clocks) {
+		std::vector<long> hits;
+		long t = 0;
+		q.reset();
+		for (int c = 0; c < clocks; c++)
+			for (int i = 0; i < 600; i++, t++)
+				if (q.process(i == 0, false, true, 0).trigger) hits.push_back(t);
+		return hits;
+	};
+	{
+		Sequencer q;
+		q.length = 1;
+		q.steps[0].probability = 0.f;
+		check(runBars(q, 1000).empty(), "probability 0: never fires");
+		q.steps[0].probability = 1.f;
+		check(runBars(q, 1000).size() == 1000, "probability 1: always fires");
+		q.steps[0].probability = 0.5f;
+		const size_t n = runBars(q, 4000).size();
+		check(n > 1800 && n < 2200, "probability 0.5: about half (of 4000)", double(n), 2000);
+		// The TRIGGER button ignores probability.
+		q.steps[0].probability = 0.f;
+		check(q.process(false, true, false, 0).trigger, "TRIGGER fires even at probability 0");
+	}
+	{
+		Sequencer q;
+		q.length = 1;
+		q.steps[0].ratchet = 3;
+		auto hits = runBars(q, 4);
+		// First clock: no period yet, a single hit. From then on 3 per step, 200 samples apart.
+		bool ok = hits.size() == 1 + 3 * 3;
+		for (int c = 1; c < 4 && ok; c++)
+			for (int k = 0; k < 3; k++) ok = ok && hits[size_t(1 + (c - 1) * 3 + k)] == long(c * 600 + k * 200);
+		check(ok, "ratchet 3 at a 600-sample clock: hits at +0, +200, +400", double(hits.size()), 10);
+		q.steps[0].ratchet = 4;
+		q.steps[0].probability = 0.f;
+		check(runBars(q, 8).empty(), "a dropped step drops its ratchets");
+	}
+	{  // A new step cancels the ratchets left over from the last one.
+		Sequencer q;
+		q.length = 2;
+		q.steps[0].ratchet = 4;
+		q.steps[1].gate = false;
+		std::vector<long> hits;
+		q.reset();
+		long t = 0;
+		const int periods[] = {800, 800, 100};  // the third step comes early
+		for (int p : periods)
+			for (int i = 0; i < p; i++, t++)
+				if (q.process(i == 0, false, true, 0).trigger) hits.push_back(t);
+		// t=0 step 1 (no period yet: 1 hit), t=800 step 2 (gate off), t=1600 step 1 again:
+		// 4 hits planned 200 apart, but the run ends 100 samples later: only the first.
+		check(hits.size() == 2 && hits[1] == 1600, "ratchets stop when the step ends", double(hits.size()), 2);
+	}
 }
 
 static void benchmark() {
