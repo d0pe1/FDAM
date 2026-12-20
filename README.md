@@ -1,5 +1,9 @@
 # FDAM: Fenomenal Drums Assortment Mother
 
+> **Moved.** This module is now part of the **d0pe.labs** plugin: https://github.com/d0pe1/d0pelabs
+> (VCV Library: one plugin per brand). New releases and issues go there; this repository is kept
+> for its history. Old patches can be converted with `tools/migrate_patch.sh` in that repository.
+
 A VCV Rack 2 percussion synthesizer: one analog-style drum voice with its own
 16-step sequencer, grown well past its inspiration. One FDAM is one voice; two
 side by side make a double (patch A's TRIG, VEL and PITCH outputs into B to
